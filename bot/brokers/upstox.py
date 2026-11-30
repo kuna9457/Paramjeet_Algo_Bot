@@ -219,6 +219,24 @@ class UpstoxBroker(Broker):
         except BrokerError as e:
             log.warning("cancel %s: %s", order_id, e)
 
+    def net_positions(self):
+        rows = self._req("GET", f"{API}/v2/portfolio/short-term-positions").get("data")
+        if rows is None:
+            raise BrokerError("Upstox positions: no data in reply")
+        return [{"key": d.get("instrument_token"), "symbol": d.get("trading_symbol") or d.get("tradingsymbol", ""),
+                 "qty": int(d.get("quantity") or 0), "product": d.get("product", ""),
+                 "avg": float(d.get("average_price") or 0), "ltp": float(d.get("last_price") or 0),
+                 "pnl": float(d.get("pnl") or 0)} for d in rows]
+
+    def order_book(self):
+        rows = self._req("GET", f"{API}/v2/order/retrieve-all").get("data") or []
+        return [{"id": str(d.get("order_id")), "key": d.get("instrument_token"),
+                 "symbol": d.get("trading_symbol") or d.get("tradingsymbol", ""), "side": d.get("transaction_type", ""),
+                 "qty": int(d.get("quantity") or 0), "filled": int(d.get("filled_quantity") or 0),
+                 "avg": float(d.get("average_price") or 0), "status": d.get("status", ""),
+                 "time": str(d.get("order_timestamp") or ""), "tag": d.get("tag") or "",
+                 "message": d.get("status_message") or ""} for d in rows]
+
     def funds(self) -> float:
         body = self._req("GET", f"{API}/v2/user/get-funds-and-margin", params={"segment": "SEC"})
         return float(((body.get("data") or {}).get("equity") or {}).get("available_margin") or 0)

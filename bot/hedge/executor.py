@@ -10,6 +10,7 @@ from typing import Dict, List
 
 from ..brokers.base import BrokerError, Instrument, round_tick
 from ..data.candle import now_ist
+from .broker_sync import LIVE_COMBO, book_exit, expected_by_key, finish_leg, is_fresh, remaining
 from .scanner import HedgePair
 
 log = logging.getLogger("executor")
@@ -21,6 +22,10 @@ class Fill:
     avg: float = 0.0
     order_ids: List[str] = field(default_factory=list)
     msg: str = ""
+    unknown: List[str] = field(default_factory=list)   # orders the broker never gave a final status for
+
+
+CANCEL_WAIT = 5.0
 
 
 class ComboExecutor:
@@ -55,7 +60,11 @@ class ComboExecutor:
                     break
                 price = 0.0
                 if order_type == "LIMIT":
-                    ltp = broker.ltp([inst]).get(inst.key)
+                    try:
+                        ltp = broker.ltp([inst]).get(inst.key)
+                    except BrokerError as e:
+                        log.warning("ltp %s: %s", inst.symbol, e)
+                        ltp = None
                     if not ltp:
                         res.msg = f"no LTP for {inst.symbol}"
                         time.sleep(1)
@@ -70,17 +79,15 @@ class ComboExecutor:
                     time.sleep(1)
                     continue
                 res.order_ids.append(oid)
-                st = None
-                t_end = time.time() + timeout
-                while time.time() < t_end:
-                    st = broker.order_status(oid)
-                    if st.status in ("COMPLETE", "REJECTED", "CANCELLED"):
-                        break
-                    time.sleep(0.5)
+                st = self._await(broker, oid, timeout)
                 if st is None or st.status == "OPEN":
-                    broker.cancel_order(oid)
-                    time.sleep(0.5)
-                    st = broker.order_status(oid)
+                    self._quiet(broker.cancel_order, oid)
+                    st = self._await(broker, oid, CANCEL_WAIT)
+                if st is None or st.status == "OPEN":      # result unknown: never re-send, it may still be live
+                    res.unknown.append(oid)
+                    res.msg = f"order {oid} status unknown at broker"
+                    log.error("%s %s %s: %s", broker.name, side, inst.symbol, res.msg)
+                    break
                 if st.filled_qty:
                     value += st.filled_qty * st.avg_price
                     res.filled += st.filled_qty
@@ -132,80 +139,197 @@ class ComboExecutor:
             fb, fs = out["b"], out["s"]
         else:
             fb = self._fill(broker, buy_inst, "BUY", qty)
-            if fb.filled == 0:
+            if fb.filled == 0 and not fb.unknown:
                 leg["msg"] = f"buy leg failed: {fb.msg}"
                 leg["buy"].update(qty=0, entry=0, orders=fb.order_ids)
                 return leg
-            fs = self._fill(broker, sell_inst, "SELL", fb.filled)
+            # the hedge must be confirmed before anything is sold
+            fs = Fill(msg=fb.msg) if fb.unknown else self._fill(broker, sell_inst, "SELL", fb.filled)
 
-        # equalise quantities (unwind any excess on one side)
-        if fb.filled > fs.filled:
-            ex = self._fill(broker, buy_inst, "SELL", fb.filled - fs.filled, exiting=True)
-            leg["msg"] += f" unwound {ex.filled} excess buy qty;"
-            fb.filled -= ex.filled
-        elif fs.filled > fb.filled:
-            ex = self._fill(broker, sell_inst, "BUY", fs.filled - fb.filled, exiting=True)
-            leg["msg"] += f" unwound {ex.filled} excess sell qty;"
-            fs.filled -= ex.filled
         leg["buy"].update(qty=fb.filled, entry=fb.avg, orders=fb.order_ids)
         leg["sell"].update(qty=fs.filled, entry=fs.avg, orders=fs.order_ids)
-        if fb.filled > 0 and fb.filled == fs.filled:       # signed: + = net credit received, - = net debit paid
-            leg["net_entry"] = round(fs.avg - fb.avg, 2)
-            leg["net_entry_rs"] = round((fs.avg - fb.avg) * fb.filled, 2)
-        if fb.filled > 0 and fb.filled == fs.filled:
-            leg["status"] = "OPEN" if fb.filled == qty else "OPEN_PARTIAL"
+        leg["want_qty"] = qty
+        self._add_pending(leg, "buy", "entry", fb)
+        self._add_pending(leg, "sell", "entry", fs)
+        if fs.filled < fb.filled:
+            leg["msg"] += f" sell leg failed: {fs.msg};"
+        elif fb.filled < fs.filled or fb.unknown:
+            leg["msg"] += f" buy leg failed: {fb.msg};"
+        return self._settle_entry(broker, leg)
+
+    # ------------------------------------------------------------------ orders whose result is not known yet
+    @staticmethod
+    def _add_pending(leg: dict, side: str, kind: str, f: Fill):
+        if f.unknown:
+            leg["pending"] = leg.get("pending", []) + [{"id": o, "side": side, "kind": kind} for o in f.unknown]
+
+    def _settle_entry(self, broker, leg: dict) -> dict:
+        """Equal quantities on both sides -> OPEN; unwinds any excess. Waits while an order result is unknown."""
+        b, s = leg["buy"], leg["sell"]
+        for side, me, other, act in (("buy", b, s, "SELL"), ("sell", s, b, "BUY")):
+            extra = me.get("qty", 0) - other.get("qty", 0)
+            if leg.get("pending") or extra <= 0:
+                continue
+            inst = Instrument(me["key"], me["symbol"], None, None, "", me.get("lot_size", 1))
+            ex = self._fill(broker, inst, act, extra, exiting=True)
+            leg["msg"] += f" unwound {ex.filled} excess {side} qty;"
+            leg["unwind_orders"] = leg.get("unwind_orders", []) + ex.order_ids
+            me["qty"] -= ex.filled
+            self._add_pending(leg, side, "unwind", ex)
+        if leg.get("pending"):
+            leg["status"] = "CHECK_BROKER"
+        elif b.get("qty", 0) != s.get("qty", 0):
+            leg["status"] = "CLOSE_FAILED"                 # something is still held: the exit is retried
+            leg["msg"] += " unwind incomplete;"
+        elif b.get("qty", 0) > 0:                          # signed: + = net credit received, - = net debit paid
+            leg["net_entry"] = round(s["entry"] - b["entry"], 2)
+            leg["net_entry_rs"] = round((s["entry"] - b["entry"]) * b["qty"], 2)
+            leg["status"] = "OPEN" if b["qty"] == leg.get("want_qty", b["qty"]) else "OPEN_PARTIAL"
         else:
             leg["status"] = "FAILED"
-            leg["msg"] += f" sell leg failed: {fs.msg}"
         return leg
+
+    def resolve_pending(self, name, broker, leg: dict) -> bool:
+        """Ask the broker again about unknown orders. True when nothing is pending any more."""
+        if not leg.get("pending"):
+            return True
+        left, was_entry = [], leg.get("status") == "CHECK_BROKER"
+        for p in leg["pending"]:
+            try:
+                st = broker.order_status(p["id"])
+            except Exception as e:  # noqa
+                log.warning("%s order %s still unknown: %s", name, p["id"], e)
+                st = None
+            if st is None or st.status == "OPEN":
+                self._quiet(broker.cancel_order, p["id"])
+                left.append(p)
+                continue
+            d = leg[p["side"]]
+            if p["kind"] == "unwind":
+                d["qty"] -= st.filled_qty
+            elif p["kind"] == "exit":
+                book_exit(d, st.filled_qty, st.avg_price, [])
+            elif st.filled_qty:
+                q = d.get("qty", 0) or 0
+                d["entry"] = round(((d.get("entry") or 0) * q + st.avg_price * st.filled_qty) / (q + st.filled_qty), 2)
+                d["qty"] = q + st.filled_qty
+        leg["pending"] = left
+        if left:
+            return False
+        if was_entry:
+            self._settle_entry(broker, leg)
+        else:
+            finish_leg(leg)
+        return not leg["pending"]
+
+    @staticmethod
+    def _quiet(fn, *a):
+        try:
+            fn(*a)
+        except Exception as e:  # noqa
+            log.warning("cancel failed: %s", e)
+
+    @staticmethod
+    def _await(broker, oid: str, timeout: float):
+        """Poll one order until final. A failed status call ('Order not found' right after placing, network) is
+        retried, never raised. None = broker never answered."""
+        st, t_end = None, time.time() + timeout
+        while True:
+            try:
+                st = broker.order_status(oid)
+                if st.status in ("COMPLETE", "REJECTED", "CANCELLED"):
+                    return st
+            except Exception as e:  # noqa
+                log.warning("%s order %s status: %s", broker.name, oid, e)
+            if time.time() >= t_end:
+                return st
+            time.sleep(0.5)
+
+    def _open_thread(self, name, broker, combo, expiry, results):
+        try:
+            results[name] = self._open_on_broker(name, broker, combo, expiry)
+        except Exception as e:  # noqa - a crash must never hide a trade
+            log.exception("%s open failed", name)
+            results[name] = {"status": "FAILED", "buy": {}, "sell": {}, "msg": f"error: {e} - CHECK BROKER POSITIONS"}
 
     def open_combo(self, pair: HedgePair, expiry, signal: dict) -> dict:
         combo = self.new_combo(pair, expiry, signal)
         results: Dict[str, dict] = {}
         threads = []
         for name, br in self.brokers.items():
-            t = threading.Thread(target=lambda n=name, b=br: results.__setitem__(n, self._open_on_broker(n, b, combo, expiry)))
+            t = threading.Thread(target=self._open_thread, args=(name, br, combo, expiry, results))
             threads.append(t)
             t.start()
         for t in threads:
             t.join()
         combo["legs"] = results
-        ok = [n for n, r in results.items() if r["status"].startswith("OPEN")]
-        combo["status"] = "OPEN" if ok else "FAILED"
+        sts = [r["status"] for r in results.values()]
+        combo["status"] = ("OPEN" if any(x.startswith("OPEN") for x in sts) else
+                           next((x for x in ("CHECK_BROKER", "CLOSE_FAILED") if x in sts), "FAILED"))
         self.storage.upsert("combos", {"id": combo["id"]}, combo)
         return combo
 
     # ------------------------------------------------------------------ close
-    @staticmethod
-    def _book_exit(side_leg: dict, f: Fill):
-        done = side_leg.get("exit_qty", 0)
-        value = side_leg.get("exit", 0.0) * done + f.avg * f.filled
-        done += f.filled
-        side_leg["exit_qty"] = done
-        side_leg["exit"] = round(value / done, 2) if done else 0.0
-        side_leg["exit_orders"] = side_leg.get("exit_orders", []) + f.order_ids
+    def _held(self, name, broker, combo: dict):
+        """Most the bot may still exit per instrument, from the broker's own positions (None = no check possible).
+        Stops the bot from 'exiting' a leg that was already closed by hand, which would open a new position."""
+        if is_fresh(combo):
+            return None
+        try:
+            pos = broker.net_positions()
+        except Exception as e:  # noqa - exits matter more than the check
+            log.warning("%s positions unavailable: %s", name, e)
+            return None
+        if pos is None:
+            return None
+        net: Dict[str, int] = {}
+        for p in pos:
+            net[p["key"]] = net.get(p["key"], 0) + int(p["qty"])
+        out = {}
+        others = expected_by_key([c for c in self.storage.find("combos") if c.get("status") in LIVE_COMBO
+                                  and c.get("id") != combo["id"]], name)
+        for key, items in expected_by_key([combo], name).items():
+            sign = 1 if items[0][0] > 0 else -1
+            if any(q * sign < 0 for q, *_ in others.get(key, [])):
+                continue                                    # bot also holds the opposite side in another combo
+            out[key] = max(net.get(key, 0) * sign, 0)
+        return out
 
-    def _close_on_broker(self, name, broker, leg: dict) -> dict:
+    def _close_on_broker(self, name, broker, combo: dict, leg: dict) -> dict:
+        if not self.resolve_pending(name, broker, leg):
+            return leg                                      # an earlier order may still fill: do not send another
         if leg.get("status") not in ("OPEN", "OPEN_PARTIAL", "CLOSE_FAILED"):
             return leg
-        b, s = leg["buy"], leg["sell"]
-        sell_inst = Instrument(s["key"], s["symbol"], None, None, "", s.get("lot_size", 1))
-        buy_inst = Instrument(b["key"], b["symbol"], None, None, "", b.get("lot_size", 1))
-        s_rem = s.get("qty", 0) - s.get("exit_qty", 0)
-        b_rem = b.get("qty", 0) - b.get("exit_qty", 0)
+        held = self._held(name, broker, combo)
+        leg["msg"] = (leg.get("msg") or "")[-300:]
         # 1) buy back the short leg first (never leave a naked short), 2) then sell the long leg
-        if s_rem > 0:
-            self._book_exit(s, self._fill(broker, sell_inst, "BUY", s_rem, exiting=True))
-        if b_rem > 0:
-            self._book_exit(b, self._fill(broker, buy_inst, "SELL", b_rem, exiting=True))
-        if s.get("exit_qty", 0) >= s.get("qty", 0) and b.get("exit_qty", 0) >= b.get("qty", 0):
-            leg["status"] = "CLOSED"
-            leg["pnl"] = round((b["exit"] - b["entry"]) * b["qty"] + (s["entry"] - s["exit"]) * s["qty"], 2)
-        else:
+        for side, act in (("sell", "BUY"), ("buy", "SELL")):
+            d = leg[side]
+            rem = remaining(d)
+            if held is not None and d.get("key") in held and held[d["key"]] < rem:
+                leg["msg"] += f" broker holds only {held[d['key']]} of {rem} {side} qty;"
+                rem = held[d["key"]]
+            if rem <= 0:
+                continue
+            f = self._fill(broker, Instrument(d["key"], d["symbol"], None, None, "", d.get("lot_size", 1)), act, rem,
+                           exiting=True)
+            book_exit(d, f.filled, f.avg, f.order_ids)
+            self._add_pending(leg, side, "exit", f)
+            if side == "sell" and f.filled < rem:
+                break                                       # short not fully bought back: keep its hedge
+        if not finish_leg(leg):
+            b, s = leg["buy"], leg["sell"]
             leg["status"] = "CLOSE_FAILED"
-            leg["msg"] = (f"exit incomplete (short {s.get('exit_qty', 0)}/{s.get('qty')}, "
-                          f"long {b.get('exit_qty', 0)}/{b.get('qty')})")
+            leg["msg"] += (f" exit incomplete (short {s.get('exit_qty', 0)}/{s.get('qty')}, "
+                           f"long {b.get('exit_qty', 0)}/{b.get('qty')})")
         return leg
+
+    def _close_thread(self, name, broker, combo, leg):
+        try:
+            self._close_on_broker(name, broker, combo, leg)
+        except Exception as e:  # noqa
+            log.exception("%s close failed", name)
+            leg["status"], leg["msg"] = "CLOSE_FAILED", f"error: {e}"
 
     def close_combo(self, combo: dict, reason: str) -> dict:
         threads = []
@@ -213,12 +337,12 @@ class ComboExecutor:
             br = self.brokers.get(name)
             if br is None:
                 continue
-            t = threading.Thread(target=lambda n=name, b=br, l=leg: self._close_on_broker(n, b, l))
+            t = threading.Thread(target=self._close_thread, args=(name, br, combo, leg))
             threads.append(t)
             t.start()
         for t in threads:
             t.join()
-        bad = [n for n, l in combo["legs"].items() if l.get("status") == "CLOSE_FAILED"]
+        bad = [n for n, l in combo["legs"].items() if l.get("status") in ("CLOSE_FAILED", "CHECK_BROKER")]
         combo["status"] = "CLOSE_FAILED" if bad else "CLOSED"
         combo["exit_reason"] = reason
         combo["closed_at"] = now_ist().isoformat()
@@ -237,5 +361,8 @@ class ComboExecutor:
             insts = [Instrument(b["key"], b["symbol"], None, None, ""), Instrument(s["key"], s["symbol"], None, None, "")]
             px = br.ltp(insts)
             if b["key"] in px and s["key"] in px:
-                out[name] = (px[b["key"]] - b["entry"]) * b["qty"] + (s["entry"] - px[s["key"]]) * s["qty"]
+                # a part already exited (e.g. one leg closed by hand) counts at its exit price
+                bx, sx = b.get("exit_qty", 0), s.get("exit_qty", 0)
+                out[name] = ((px[b["key"]] - b["entry"]) * (b["qty"] - bx) + (b.get("exit", 0) - b["entry"]) * bx
+                             + (s["entry"] - px[s["key"]]) * (s["qty"] - sx) + (s["entry"] - s.get("exit", 0)) * sx)
         return out

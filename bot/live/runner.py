@@ -22,6 +22,7 @@ from ..brokers.paper import PaperBroker
 from ..config import ROOT, Settings, env
 from ..data.candle import (bucket_bounds, closed_only, now_ist, resample, session_close_dt,
                            session_open_dt)
+from ..hedge.broker_sync import LIVE_COMBO, BrokerSync
 from ..hedge.executor import ComboExecutor
 from ..hedge.expiry import expiry_for, save_expiry_list
 from ..hedge.scanner import find_pair, range_text, strike_window
@@ -50,7 +51,7 @@ def trade_id(ev) -> str:
 def combo_status_line(c: dict) -> str:
     """One Telegram line for a stored combo: id, side, state and whether TP1 was reached."""
     state = {"OPEN": "OPEN", "CLOSED": "CLOSED", "CLOSE_FAILED": "CLOSE FAILED",
-             "FAILED": "NOT OPENED"}.get(c.get("status"), c.get("status"))
+             "FAILED": "NOT OPENED", "CHECK_BROKER": "CHECK BROKER"}.get(c.get("status"), c.get("status"))
     pnl = c.get("pnl") or {}
     if c.get("status") == "CLOSED":
         tail = f" | exit {c.get('exit_reason')} | P&L Rs{sum(pnl.values()):,.0f}"
@@ -165,7 +166,7 @@ class LiveBot:
 
     # ------------------------------------------------------------------ helpers
     def open_combos(self) -> List[dict]:
-        return [c for c in self.storage.find("combos") if c.get("status") in ("OPEN", "CLOSE_FAILED")]
+        return [c for c in self.storage.find("combos") if c.get("status") in LIVE_COMBO]
 
     def today_combos(self) -> List[dict]:
         day = now_ist().date().isoformat()
@@ -298,13 +299,32 @@ class LiveBot:
         combo = self.executor.open_combo(pair, expiry, {**ev.to_dict(), "mode": self.mode, "tid": tid})
         self.notify.send(M.combo_open_msg(tid, combo))
         ok = combo["status"] == "OPEN"
-        return {**base, "outcome": "TRADED" if ok else "FAILED", "combo_id": combo["id"],
+        return {**base, "outcome": "TRADED" if ok else combo["status"], "combo_id": combo["id"],
                 "reason": "" if ok else "; ".join(f"{n}: {l.get('msg', '').strip()}" for n, l in combo["legs"].items())}
 
     def _close(self, combo: dict, reason: str):
+        self.sync_broker(force=True)         # a leg already exited by hand must not be exited again
+        combo = self.storage.find_one("combos", {"id": combo["id"]}) or combo
+        if combo.get("status") not in LIVE_COMBO:
+            return
         c = self.executor.close_combo(combo, reason)
         pnl = c.get("pnl", {})
         self.notify.send(M.combo_closed_msg(c.get("tid") or c["id"], c, reason))
+
+    def sync_broker(self, force: bool = False):
+        """Compare stored combos with the broker account (manual exits, late order results). Live mode only."""
+        if self.mode != "live" or self.executor is None:
+            return
+        if not force and time.time() - getattr(self, "_last_sync", 0) < 10:
+            return
+        self._last_sync = time.time()
+        if getattr(self, "_sync", None) is None:
+            self._sync = BrokerSync(self.executor, self.storage, self.notify)
+        self._sync.ex = self.executor
+        try:
+            self._sync.run(force)
+        except Exception:  # noqa - never blocks trading
+            log.exception("broker sync failed")
 
     # ------------------------------------------------------------------ candle processing
     def process_new_bars(self):
@@ -463,6 +483,7 @@ class LiveBot:
                 self.state = "RUNNING" if market else "MARKET_CLOSED"
                 self.heartbeat()
                 if market:
+                    self.sync_broker()
                     self.process_new_bars()
                     self.monitor()
                 elif n > session_close_dt(n) + timedelta(minutes=5) and self.summary_sent_day != n.date() and n.weekday() < 5:

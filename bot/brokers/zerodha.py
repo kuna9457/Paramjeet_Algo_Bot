@@ -171,3 +171,16 @@ class ZerodhaBroker(Broker):
             self._call(self.kc.cancel_order, self.kc.VARIETY_REGULAR, order_id)
         except BrokerError as e:
             log.warning("cancel %s: %s", order_id, e)
+
+    def net_positions(self):
+        rows = self._call(self.kc.positions)["net"]
+        return [{"key": f"{d['exchange']}:{d['tradingsymbol']}", "symbol": d["tradingsymbol"], "qty": int(d["quantity"]),
+                 "product": d.get("product", ""), "avg": float(d.get("average_price") or 0),
+                 "ltp": float(d.get("last_price") or 0), "pnl": float(d.get("pnl") or 0)} for d in rows]
+
+    def order_book(self):
+        return [{"id": str(d["order_id"]), "key": f"{d['exchange']}:{d['tradingsymbol']}", "symbol": d["tradingsymbol"],
+                 "side": d["transaction_type"], "qty": int(d["quantity"]), "filled": int(d.get("filled_quantity") or 0),
+                 "avg": float(d.get("average_price") or 0), "status": str(d.get("status", "")).lower(),
+                 "time": str(d.get("order_timestamp") or ""), "tag": d.get("tag") or "",
+                 "message": d.get("status_message") or ""} for d in self._call(self.kc.orders) or []]

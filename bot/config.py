@@ -151,7 +151,8 @@ def _build_strategy(d: dict, bot: dict) -> StrategySettings:
 
 def _validate_hedge(h: dict) -> None:
     for lo_key, hi_key in (("sell_min_premium", "sell_max_premium"), ("hedge_diff_min", "hedge_diff_max"),
-                           ("atm_sell_min_premium", "atm_sell_max_premium"), ("min_days_to_expiry", "max_days_to_expiry")):
+                           ("atm_sell_min_premium", "atm_sell_max_premium"),
+                           ("hedge_min_premium", "hedge_max_premium"), ("min_days_to_expiry", "max_days_to_expiry")):
         lo, hi = float(h.get(lo_key, 0) or 0), float(h.get(hi_key, 0) or 0)
         if lo < 0 or hi < 0:
             raise ValueError(f"hedge.{lo_key} / {hi_key} cannot be negative")

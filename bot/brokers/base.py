@@ -100,6 +100,15 @@ class Broker(ABC):
     @abstractmethod
     def cancel_order(self, order_id: str) -> None: ...
 
+    # ---------- account state (None = not supported)
+    def net_positions(self) -> Optional[List[dict]]:
+        """[{key, symbol, qty (signed), product, avg, ltp, pnl}]"""
+        return None
+
+    def order_book(self) -> List[dict]:
+        """Today's orders: [{id, key, symbol, side, qty, filled, avg, status, time, tag, message}]"""
+        return []
+
 
 def round_tick(px: float, tick: float = 0.05) -> float:
     return round(round(px / tick) * tick, 2)

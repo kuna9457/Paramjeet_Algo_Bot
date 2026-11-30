@@ -46,6 +46,7 @@ class HedgePair:
 STRIKE_RULES = ("any", "ends_with_00", "ends_with_50")
 SELL_BAND = ("sell_min_premium", "sell_max_premium")
 DIFF_RANGE = ("hedge_diff_min", "hedge_diff_max")
+BUY_BAND = ("hedge_min_premium", "hedge_max_premium")      # BUY (hedge) leg premium, both strike modes
 
 
 def _strike_ok(strike: float, rule: str) -> bool:
@@ -93,6 +94,9 @@ def range_text(cfg) -> str:
     """Short description of the leg rules, used in alerts and the signal log."""
     sp = float(cfg.get("max_bid_ask_spread", 0) or 0)
     tail = f", bid-ask <= {sp:g}" if sp else ""
+    bb = band(cfg, *BUY_BAND)
+    if any(bb):
+        tail = f", hedge premium {_band_text(*bb)}" + tail
     if cfg.get("strike_mode", "premium_band") == "atm_offset":
         so, ho = int(cfg.get("sell_otm_points", 50) or 0), int(cfg.get("hedge_otm_points", 200) or 0)
         sell = "ATM" + (f" to {so} OTM" if so else "")
@@ -121,6 +125,8 @@ def _atm_pairs(direction, quotes, ref_price, atm, step, cfg) -> List[HedgePair]:
     if not hedges:
         return []
     hedge = min(hedges, key=lambda q: (abs(q.strike - target), abs(q.strike - atm)))
+    if not _in_band(hedge.ltp, *band(cfg, *BUY_BAND)):
+        return []                                            # skip the trade, never move to another hedge strike
     sb = band(cfg, *ATM_SELL_BAND)
     sells = [by_k[k] for k in (atm + otm * x for x in range(0, sell_otm + 1, step))
              if k in by_k and _strike_ok(k, sell_rule)]
@@ -156,7 +162,7 @@ def _premium_pairs(direction, quotes, ref_price, atm, cfg) -> List[HedgePair]:
     sell_rule = cfg.get("sell_strike_rule", "ends_with_50")
     sell_band, diff_range = band(cfg, *SELL_BAND), band(cfg, *DIFF_RANGE)
     sells = [q for q in quotes if _strike_ok(q.strike, sell_rule) and _in_band(q.ltp, *sell_band)]
-    buys = [q for q in quotes if _strike_ok(q.strike, buy_rule)]
+    buys = [q for q in quotes if _strike_ok(q.strike, buy_rule) and _in_band(q.ltp, *band(cfg, *BUY_BAND))]
     matches: List[HedgePair] = []
     for s in sells:
         for b in buys:

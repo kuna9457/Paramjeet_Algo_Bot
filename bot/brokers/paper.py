@@ -35,3 +35,9 @@ class PaperBroker:
 
     def cancel_order(self, order_id):
         return None
+
+    def net_positions(self):
+        return None            # paper trades do not exist in the real account (do not delegate to the data broker)
+
+    def order_book(self):
+        return []

@@ -163,6 +163,8 @@ NEW_KEYS = {
         "  atm_buy_strike_rule: ends_with_50  # atm_offset: hedge strike must end with any | ends_with_00 | ends_with_50 (nearest to the hedge distance)",
         "  atm_sell_min_premium: 0     # atm_offset: sold leg premium must be >= this (0 = no limit)",
         "  atm_sell_max_premium: 0     # atm_offset: sold leg premium must be <= this (0 = no limit)",
+        "  hedge_min_premium: 0        # BUY (hedge) leg premium must be >= this, else the trade is skipped (0 = no limit)",
+        "  hedge_max_premium: 0        # BUY (hedge) leg premium must be <= this, else the trade is skipped (0 = no limit)",
         "  max_bid_ask_spread: 0.30    # both legs: skip an option whose bid-ask spread is wider than this in Rs (0 = off)",
     ),
 }

@@ -64,8 +64,9 @@ def leg_lines(name: str, leg: dict) -> list:
 
 
 def combo_open_msg(tid: str, combo: dict) -> str:
-    ok = combo.get("status") == "OPEN"
-    lines = [f"{'✅ ORDERS PLACED' if ok else '❌ ORDERS FAILED'}  [{tid}]  {combo.get('side', '')} signal",
+    head = {"OPEN": "✅ ORDERS PLACED", "CHECK_BROKER": "🚨 ORDER STATUS UNKNOWN - CHECK BROKER NOW",
+            "CLOSE_FAILED": "🚨 ORDERS INCOMPLETE - CHECK BROKER NOW"}.get(combo.get("status"), "❌ ORDERS FAILED")
+    lines = [f"{head}  [{tid}]  {combo.get('side', '')} signal",
              f"Combo {combo.get('id')} | expiry {combo.get('expiry')}"]
     for name, leg in (combo.get("legs") or {}).items():
         lines += leg_lines(name, leg)

@@ -279,6 +279,33 @@ def signals_panel(events: list, combos: list, actions: list, key: str) -> None:
             st.dataframe(pd.DataFrame(orows), hide_index=True, width="stretch")
 
 
+def leg_text(d: dict) -> str:
+    txt = f"{d.get('symbol', '')} x{d.get('qty', 0)} @ {d.get('entry', 0)}"
+    return txt + (f" → exited {d['exit_qty']} @ {d.get('exit', 0)}" if d.get("exit_qty") else "")
+
+
+def broker_panel(st_) -> None:
+    """Positions and orders as the broker reports them (live mode, refreshed by the bot every ~10 s)."""
+    doc = st_.find_one("broker_sync", {"id": "live"}) or {}
+    if str(doc.get("at", ""))[:10] != now_ist().date().isoformat():
+        return
+    st.subheader("🏦 Broker account")
+    st.caption(f"As reported by the broker at {_hms(doc['at'])}. Manual exits in the broker app appear here and on the trade.")
+    for name, d in (doc.get("brokers") or {}).items():
+        if d.get("error"):
+            st.warning(f"{name}: could not read positions ({d['error']})")
+            continue
+        pos, orders = d.get("positions") or [], d.get("orders") or []
+        st.markdown(f"**{name.capitalize()} positions**" + ("" if pos else ": none"))
+        if pos:
+            st.dataframe(pd.DataFrame(pos)[["symbol", "qty", "avg", "ltp", "pnl"]], hide_index=True, width="stretch")
+        if orders:
+            st.markdown(f"**{name.capitalize()} orders today**")
+            st.dataframe(pd.DataFrame(sorted(orders, key=lambda o: o["time"], reverse=True))[
+                ["time", "by", "side", "symbol", "qty", "filled", "avg", "status", "message"]],
+                hide_index=True, width="stretch")
+
+
 def SIDE_OF(e: dict) -> str:
     return signal_view.SIDE.get(e.get("direction"), "")
 
@@ -304,8 +331,7 @@ def activity_log_panel() -> None:
 def page_control():
     st.title("🤖 Bot control")
     s = S()
-    _d0, _p0, _a0, _running0 = bot_status()
-    ctrl = st.expander("🎛️ Bot controls: start / stop / kill switch / option scan", expanded=not _running0)
+    ctrl = st.container(border=True)      # always visible
 
     @st.fragment(run_every="5s")
     def live_panel():
@@ -363,7 +389,7 @@ def page_control():
 
         st_ = storage()
         combos = st_.find("combos")
-        open_c = [x for x in combos if x.get("status") in ("OPEN", "CLOSE_FAILED", "OPENING")]
+        open_c = [x for x in combos if x.get("status") in signal_view.OPEN_STATUSES]
         today = now_ist().date().isoformat()
         today_c = [x for x in combos if signal_view.active_between(x, today, today)]
         realized = sum(combo_total(x) for x in combos if signal_view.closed_on(x, today))
@@ -382,24 +408,26 @@ def page_control():
                 for bname, leg in (x.get("legs") or {}).items():
                     b, sl = leg.get("buy", {}), leg.get("sell", {})
                     rows.append({"combo": x["id"], "broker": bname, "side": x.get("side"), "status": leg.get("status"),
-                                 "BUY": f"{b.get('symbol', '')} x{b.get('qty', 0)} @ {b.get('entry', 0)}",
-                                 "SELL": f"{sl.get('symbol', '')} x{sl.get('qty', 0)} @ {sl.get('entry', 0)}",
+                                 "BUY": leg_text(b), "SELL": leg_text(sl),
                                  "expiry": x.get("expiry"), "Nifty SL": x.get("sl"), "Nifty target": x.get("target"),
                                  "MTM ₹": round((mtm_all.get(x["id"]) or {}).get(bname, 0), 0)})
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
             if any(x.get("status") == "CLOSE_FAILED" for x in open_c):
                 st.error("🚨 A combo exit failed – the bot retries every 30 s. Check broker positions now.")
+            if any(x.get("status") == "CHECK_BROKER" for x in open_c):
+                st.error("🚨 The broker has not confirmed an order – the bot keeps asking. Check broker positions now.")
 
         st.divider()
-        left, right = st.columns([3, 2], gap="medium")
-        with left:
-            trades_today_panel(today_c, [e for e in st_.find("events") if str(e.get("time", "")).startswith(today)],
-                               st_.find("signal_actions"))
-        with right:
-            st.subheader("📟 Activity log")
-            activity_log_panel()
+        trades_today_panel(today_c, [e for e in st_.find("events") if str(e.get("time", "")).startswith(today)],
+                           st_.find("signal_actions"))
+        st.subheader("📟 Activity log")
+        activity_log_panel()
+        broker_panel(st_)
 
-        st.divider()
+    @st.fragment(run_every="30s")
+    def live_chart():
+        st_ = storage()
+        pos = (bot_status()[0] or {}).get("position") or {}
         chart = st_.find_one("chart", {"id": "live"})
         if chart and chart.get("bars"):
             df = charts.bars_frame(chart["bars"])
@@ -417,6 +445,8 @@ def page_control():
             st.info("The live chart appears after the bot finishes its warm-up.")
 
     live_panel()
+    with st.expander("📈 Live strategy chart", expanded=False):
+        live_chart()
 
     with ctrl:
         doc, proc, age, running = bot_status()
@@ -512,6 +542,7 @@ HEDGE_TITLES = {
     "strike_mode": "Strike rule (atm_offset = sell ATM / OTM + fixed hedge · premium_band = by premium)",
     "sell_otm_points": "Sell strike: ATM up to this many points OTM", "hedge_otm_points": "Hedge strike: points OTM from ATM",
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
+    "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",
     "sell_min_premium": "Sell leg MIN premium", "sell_max_premium": "Sell leg MAX premium",
     "max_bid_ask_spread": "Max bid-ask spread per leg (₹)", "min_days_to_expiry": "Min days to expiry",
     "max_days_to_expiry": "Max days to expiry (0 = no limit)",
@@ -647,6 +678,9 @@ def hedge_layout(flat, comments) -> dict:
             st.markdown("**🟢 BUY leg – hedge**")
             w("hedge_otm_points")
             w("atm_buy_strike_rule")
+            st.markdown("Buy leg premium (0 = no limit · outside it the trade is skipped)")
+            w("hedge_min_premium")
+            w("hedge_max_premium")
         st.caption("Sells the ATM option or one up to the chosen points out of the money whose strike has the chosen "
                    "ending (the richest one inside the min / max premium), and hedges with the strike of the chosen "
                    "ending nearest to the hedge distance (a tie goes to the one nearer ATM). Example with sold = 00, "
@@ -663,6 +697,9 @@ def hedge_layout(flat, comments) -> dict:
         with cb:
             st.markdown("**🟢 BUY leg – hedge** (strike beyond the sold strike)")
             w("buy_strike_rule")
+            st.markdown("Buy leg premium (0 = no limit)")
+            w("hedge_min_premium")
+            w("hedge_max_premium")
             st.markdown("Range: **Sell premium − Buy premium**")
             w("hedge_diff_min")
             w("hedge_diff_max")

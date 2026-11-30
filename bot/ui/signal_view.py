@@ -52,7 +52,7 @@ def combo_total(combo: dict) -> Optional[float]:
     return round(sum(v or 0 for v in pnl.values()), 2) if pnl else None
 
 
-OPEN_STATUSES = ("OPEN", "CLOSE_FAILED", "OPENING")
+OPEN_STATUSES = ("OPEN", "CLOSE_FAILED", "OPENING", "CHECK_BROKER")
 
 
 def active_between(combo: dict, start: str, end: str) -> bool:
