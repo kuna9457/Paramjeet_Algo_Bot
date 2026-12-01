@@ -105,6 +105,20 @@ def test_settings_save_validates(api, monkeypatch):
         assert put(bad).status_code == 400, bad
 
 
+def test_cors_frontend_gets_token_others_do_not(api, monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "https://a.vercel.app/, *")
+    c, _ = api
+
+    def go(origin):
+        return c.post("/api/login", json={"password": "admin-pass-1"}, headers={"Origin": origin}).json()
+    assert "token" not in go("https://evil.com")
+    tok = go("https://a.vercel.app")["token"]
+    c.cookies.clear()
+    assert c.get("/api/me").status_code == 401
+    assert c.get("/api/me", headers={"Authorization": "Bearer " + tok}).json()["role"] == "admin"
+    assert c.get("/api/me", headers={"Authorization": "Bearer x" + tok}).status_code == 401
+
+
 def test_site_does_not_leak_files(api):
     c, _ = api
     assert c.get("/api/unknown").status_code == 404

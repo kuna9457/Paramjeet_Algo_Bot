@@ -59,8 +59,14 @@ def login(password: str, request: Request, response: Response) -> str:
     return role
 
 
+def origins() -> list:
+    """Frontend addresses allowed to call this API (CORS_ORIGINS in .env, comma separated)."""
+    return [x.strip().rstrip("/") for x in env("CORS_ORIGINS").split(",") if x.strip() and x.strip() != "*"]
+
+
 def user(request: Request) -> str:
-    role = read_token(request.cookies.get(COOKIE, ""))
+    h = request.headers.get("authorization", "")
+    role = read_token(h[7:] if h.startswith("Bearer ") else request.cookies.get(COOKIE, ""))
     if not role:
         raise HTTPException(401, "Please log in")
     return role

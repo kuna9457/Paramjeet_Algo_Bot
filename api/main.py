@@ -8,6 +8,7 @@ from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -28,6 +29,8 @@ async def _life(_):
 
 
 app = FastAPI(title="Nexus SMC API", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_life)
+app.add_middleware(CORSMiddleware, allow_origins=auth.origins(), allow_methods=["GET", "POST", "PUT"],
+                   allow_headers=["Authorization", "Content-Type", "X-Requested-With"], max_age=600)
 USER, ADMIN = [Depends(auth.user)], [Depends(auth.admin)]
 BROKERS = ("upstox", "zerodha")
 
@@ -44,7 +47,10 @@ class Pw(BaseModel):
 
 @app.post("/api/login")
 def login(b: Pw, request: Request, response: Response):
-    return {"role": auth.login(b.password, request, response)}
+    role = auth.login(b.password, request, response)
+    # a frontend on another site cannot use our cookie (browsers block it), so an allowed one gets a token
+    cross = request.headers.get("origin") in auth.origins()
+    return {"role": role, **({"token": auth.make_token(role)} if cross else {})}
 
 
 @app.post("/api/logout")
