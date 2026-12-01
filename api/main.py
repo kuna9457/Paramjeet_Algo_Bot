@@ -1,0 +1,475 @@
+"""uvicorn api.main:app --host 127.0.0.1 --port 8000     (from the nexus_smc_bot folder)"""
+from __future__ import annotations
+
+import shutil
+import threading
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from urllib.parse import parse_qs, urlparse
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+from bot.config import DEFAULT_SETTINGS, ROOT, env, load_preset, load_settings
+from bot.data.candle import now_ist
+from bot.services.tokens import save_token
+from bot.ui import charts, process, settings_io, signal_view
+
+from . import auth, data, schema
+
+load_settings()                                    # also loads .env
+
+
+@asynccontextmanager
+async def _life(_):
+    threading.Thread(target=data.sampler, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Nexus SMC API", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_life)
+USER, ADMIN = [Depends(auth.user)], [Depends(auth.admin)]
+BROKERS = ("upstox", "zerodha")
+
+
+@app.exception_handler(ValueError)
+def _bad(_, e):
+    return JSONResponse({"detail": str(e)}, 400)
+
+
+# ---------------------------------------------------------------- login
+class Pw(BaseModel):
+    password: str
+
+
+@app.post("/api/login")
+def login(b: Pw, request: Request, response: Response):
+    return {"role": auth.login(b.password, request, response)}
+
+
+@app.post("/api/logout")
+def logout(response: Response):
+    response.delete_cookie(auth.COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(role: str = Depends(auth.user)):
+    return {"role": role, "control": role == "admin" and auth.control_on(), "demo": data.demo()}
+
+
+# ---------------------------------------------------------------- read
+@app.get("/api/overview", dependencies=USER)
+def overview():
+    s, st, b, t = load_settings(), data.storage(), data.bot_state(), data.today()
+    combos = data.coll("combos")
+    opened = [c for c in combos if c.get("status") in signal_view.OPEN_STATUSES]
+    evs = [e for e in data.coll("events") if str(e.get("time", "")).startswith(t)]
+    today_c = [{**c, "mode": data.mode_of(c)} for c in combos if signal_view.active_between(c, t, t)]
+    online = getattr(st, "online", None)
+    return {"day": t, "bot": b, "market_open": data.market_open(), "pnl": data.day_pnl(), "series": data.pnl_series(),
+            "funds": data.funds(), "open": opened, "today": sorted(today_c, key=lambda c: str(c.get("opened_at")), reverse=True),
+            "signals": signal_view.signal_rows(evs, combos, data.coll("signal_actions")),
+            "storage": "local" if online is None else "mongo" if online else "mongo-offline",
+            "brokers": {x: {**data.token_state(x), "enabled": x in (s.brokers.enabled or [])} for x in BROKERS},
+            "data_source": s.brokers.data_source, "lots": s.brokers.lots, "default_mode": s.bot.mode,
+            "version": s.strategy.strategy_version}
+
+
+@app.get("/api/signals", dependencies=USER)
+def signals(days: int = 30):
+    since = (now_ist().date() - timedelta(days=max(0, min(days, 3650)))).isoformat()
+    evs = [e for e in data.coll("events") if str(e.get("time", "")) >= since]
+    acts, combos = data.coll("signal_actions"), data.coll("combos")
+    by = {a.get("id"): a for a in acts}
+    rows = signal_view.signal_rows(evs, combos, acts)
+    ent = sorted((e for e in evs if e.get("kind") == "ENTRY"), key=lambda x: str(x.get("time")), reverse=True)
+    for r, e in zip(rows, ent):                    # signal_rows uses the same order
+        a = by.get(signal_view.action_id(e))
+        c = signal_view.find_combo(e, combos, a)
+        r["timeline"] = signal_view.timeline(c or {}, e, a)
+        r["legs"] = signal_view.leg_rows(c) if c else []
+        r["candidates"] = (a or {}).get("top_candidates") or []
+    other = sorted((e for e in evs if e.get("kind") != "ENTRY"), key=lambda x: str(x.get("time")), reverse=True)
+    return {"rows": rows, "events": other[:300]}
+
+
+@app.get("/api/history", dependencies=USER)
+def history():
+    out = [{**c, "mode": data.mode_of(c), "total": data.total(c) if c.get("pnl") else None,
+            "leg_rows": signal_view.leg_rows(c)} for c in data.coll("combos")]
+    return sorted(out, key=lambda c: str(c.get("opened_at")), reverse=True)
+
+
+@app.get("/api/broker-account", dependencies=USER)
+def broker_account():
+    return data.storage().find_one("broker_sync", {"id": "live"}) or {}
+
+
+@app.get("/api/chart", dependencies=USER)
+def chart():
+    d = data.cached("chart", 5, lambda: data.storage().find_one("chart", {"id": "live"})) or {}
+    bars = d.get("bars") or []
+    t0 = str(bars[0]["t"])[:10] if bars else ""
+    b = data.bot_state()
+    return {"tf": d.get("tf"), "updated_at": d.get("updated_at"), "bars": bars,
+            "events": [e for e in data.coll("events") if str(e.get("time", "")) >= t0] if bars else [],
+            "position": b.get("position") if b["running"] else None}
+
+
+IMPORTANT = ("ALERT", "WARNING", "ERROR", "Traceback", "ombo", "ENTRY", "EXIT", "rder", "KILL", "ogin", "stopped",
+             "started", "Warm-up", "connected")
+
+
+@app.get("/api/logs", dependencies=USER)
+def logs(file: str = "bot", lines: int = 200, important: bool = False, q: str = ""):
+    path = process.CONSOLE_LOG if file == "console" else ROOT / "logs" / "bot.log"
+    lines = max(1, min(lines, 3000))
+    ls = process.tail(path, 5000 if important or q else lines).splitlines()
+    if important:
+        ls = [x for x in ls if any(k in x for k in IMPORTANT)]
+    if q:
+        ls = [x for x in ls if q.lower() in x.lower()]
+    return {"lines": ls[-lines:][::-1]}
+
+
+# ---------------------------------------------------------------- bot control (same functions Streamlit uses)
+class Start(BaseModel):
+    mode: str
+    confirm: str = ""
+
+
+@app.post("/api/bot/start", dependencies=ADMIN)
+def bot_start(b: Start):
+    if b.mode == "live" and b.confirm != "LIVE":
+        raise HTTPException(400, "Type LIVE to start live trading")
+    if process.KILL_FILE.exists():
+        raise HTTPException(409, "Clear the kill switch first")
+    st = data.bot_state()
+    if st["running"]:
+        raise HTTPException(409, "The bot is already running")
+    rec = process.info()
+    if rec and st.get("last_state") in ("STOPPED", "KILLED") and st.get("pid") == rec.get("pid"):
+        process.force_stop(data.storage())
+    try:
+        rec = process.start(b.mode)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    data.clear_cache()
+    return rec
+
+
+@app.post("/api/bot/stop", dependencies=ADMIN)
+def bot_stop(force: bool = False):
+    if force:
+        process.force_stop(data.storage())
+    else:
+        process.request_stop()
+    data.clear_cache()
+    return {"ok": True}
+
+
+class Kill(BaseModel):
+    on: bool
+    confirm: str = ""
+
+
+@app.post("/api/bot/kill", dependencies=ADMIN)
+def bot_kill(b: Kill):
+    if b.on and b.confirm != "KILL":
+        raise HTTPException(400, "Type KILL to square off everything")
+    process.kill_switch(b.on)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- settings
+def _push():
+    data.storage().upsert("config", {"id": "settings"}, {"id": "settings", "saved_at": now_ist().isoformat(),
+                                                         "text": DEFAULT_SETTINGS.read_text(encoding="utf-8")})
+
+
+@app.get("/api/settings", dependencies=USER)
+def settings():
+    from bot.hedge.expiry import expiry_options, load_expiry_list
+    raw, text = settings_io.read_raw()
+    comments, groups = settings_io.scan(text)
+    out = []
+    for p, v in settings_io.flatten(raw).items():
+        key = ".".join(p)
+        if p[0] not in schema.SECTION_TITLES:
+            continue
+        titles = schema.PINE_TITLES if p[0] == "strategy" else schema.HEDGE_TITLES if p[0] == "hedge" else {}
+        label = titles.get(p[-1], p[-1].replace("_", " ").capitalize())
+        if p[:2] == ("brokers", "lots"):
+            label = f"Lots on {p[-1]}"
+        kind = ("multi" if key in schema.MULTI else "choice" if key in schema.CHOICES else "bool" if isinstance(v, bool)
+                else "int" if isinstance(v, int) else "float" if isinstance(v, float) else "text")
+        out.append({"key": key, "section": p[0], "group": groups.get(p, ""), "label": label, "help": comments.get(p, ""),
+                    "kind": kind, "value": v, "options": schema.MULTI.get(key) or schema.CHOICES.get(key)})
+    try:
+        exp = expiry_options(load_expiry_list(data.storage()), now_ist().date())
+    except Exception:  # noqa
+        exp = []
+    return {"sections": schema.SECTION_TITLES, "items": out, "expiries": exp, "expiry_modes": schema.EXPIRY_AUTO,
+            "backup": DEFAULT_SETTINGS.with_name("settings.backup.yaml").exists(), "versions": schema.STRATEGY_VERSIONS}
+
+
+class Changes(BaseModel):
+    changes: dict
+
+
+def _typed(old, new, key):
+    if key in schema.MULTI:
+        if not isinstance(new, list) or any(x not in schema.MULTI[key] for x in new):
+            raise ValueError(f"{key}: invalid choice")
+        return new
+    if key in schema.CHOICES:
+        hit = [o for o in schema.CHOICES[key] if str(o) == str(new)]
+        if not hit:
+            raise ValueError(f"{key}: invalid choice")
+        return hit[0]
+    if isinstance(old, bool):
+        if not isinstance(new, bool):
+            raise ValueError(f"{key}: must be on / off")
+        return new
+    if isinstance(old, (int, float)):
+        try:
+            f = float(new)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key}: must be a number")
+        if f != f or abs(f) > 1e9:
+            raise ValueError(f"{key}: must be a number")
+        if isinstance(old, int):
+            return int(f) if f == int(f) else f
+        return f
+    if "\n" in str(new) or len(str(new)) > 200:
+        raise ValueError(f"{key}: invalid text")
+    return str(new)
+
+
+@app.put("/api/settings", dependencies=ADMIN)
+def settings_save(b: Changes):
+    flat = settings_io.flatten(settings_io.read_raw()[0])
+    ch = {}
+    for k, v in b.changes.items():
+        p = tuple(k.split("."))
+        if p not in flat or p[0] not in schema.SECTION_TITLES:
+            raise ValueError(f"Unknown setting {k}")
+        nv = _typed(flat[p], v, k)
+        # decimals only where they make sense (premium limits are stored as 0 but may be 12.5)
+        if isinstance(flat[p], int) and isinstance(nv, float) and not (k.startswith("hedge.") and "premium" in k):
+            raise ValueError(f"{k}: must be a whole number")
+        if k.startswith("brokers.lots.") and nv < 1:
+            raise ValueError(f"{k}: must be at least 1")
+        if nv != flat[p] and not (nv == "" and flat[p] is None):
+            ch[p] = nv
+    if ch:
+        settings_io.save(ch)
+        _push()
+    return {"saved": [f"{'.'.join(p)} = {settings_io.fmt_value(v)}" for p, v in ch.items()]}
+
+
+@app.post("/api/settings/restore", dependencies=ADMIN)
+def settings_restore():
+    bk = DEFAULT_SETTINGS.with_name("settings.backup.yaml")
+    if not bk.exists():
+        raise HTTPException(404, "No earlier settings saved")
+    load_settings(bk)
+    shutil.copyfile(bk, DEFAULT_SETTINGS)
+    _push()
+    return {"ok": True}
+
+
+@app.post("/api/settings/preset/{ver}", dependencies=ADMIN)
+def settings_preset(ver: str):
+    if ver not in schema.STRATEGY_VERSIONS:
+        raise HTTPException(404, "Unknown version")
+    flat = settings_io.flatten(settings_io.read_raw()[0])
+    ch = {("strategy", k): v for k, v in load_preset(ver).items() if ("strategy", k) in flat and flat[("strategy", k)] != v}
+    if ch:
+        settings_io.save(ch)
+        _push()
+    return {"changed": len(ch)}
+
+
+# ---------------------------------------------------------------- brokers
+def _broker(name):
+    if name not in BROKERS:
+        raise HTTPException(404, "Unknown broker")
+    from bot.live.runner import build_broker
+    return build_broker(name, data.storage())
+
+
+@app.get("/api/brokers")
+def brokers(role: str = Depends(auth.user)):
+    from bot.brokers.upstox import UpstoxBroker
+    s, out = load_settings(), []
+    for n in BROKERS:
+        key, sec = (env("UPSTOX_API_KEY"), env("UPSTOX_API_SECRET")) if n == "upstox" else (env("KITE_API_KEY"), env("KITE_API_SECRET"))
+        red = env("UPSTOX_REDIRECT_URI") if n == "upstox" else "-"
+        ready, url = bool(key and sec and red), ""
+        if ready and role == "admin":
+            try:
+                if n == "upstox":
+                    url = UpstoxBroker.login_url(key, red)
+                else:
+                    from bot.brokers.zerodha import ZerodhaBroker
+                    url = ZerodhaBroker.login_url(key)
+            except Exception:  # noqa
+                pass
+        out.append({"name": n, **data.token_state(n), "enabled": n in (s.brokers.enabled or []), "configured": ready,
+                    "data_source": s.brokers.data_source == n, "login_url": url, "lots": (s.brokers.lots or {}).get(n)})
+    return out
+
+
+class Tok(BaseModel):
+    url: str
+
+
+@app.post("/api/brokers/{name}/token", dependencies=ADMIN)
+def broker_token(name: str, b: Tok):
+    if name not in BROKERS:
+        raise HTTPException(404, "Unknown broker")
+    raw, param = b.url.strip(), "code" if name == "upstox" else "request_token"
+    code = parse_qs(urlparse(raw).query).get(param, [raw])[0]
+    try:
+        if name == "upstox":
+            from bot.brokers.upstox import UpstoxBroker
+            tok = UpstoxBroker.exchange_code(env("UPSTOX_API_KEY"), env("UPSTOX_API_SECRET"), env("UPSTOX_REDIRECT_URI"), code)
+        else:
+            from bot.brokers.zerodha import ZerodhaBroker
+            tok = ZerodhaBroker.exchange_request_token(env("KITE_API_KEY"), env("KITE_API_SECRET"), code)
+    except Exception as e:  # noqa
+        raise HTTPException(400, f"Login failed: {e}"[:400])
+    save_token(data.storage(), name, tok)
+    data.clear_cache()
+    return {"ok": True}
+
+
+@app.post("/api/brokers/{name}/test", dependencies=ADMIN)
+def broker_test(name: str):
+    try:
+        b = _broker(name)
+        b.connect()
+        inst = b.signal_instrument("NIFTY_SPOT")
+        return {"text": f"Connected. NIFTY {b.ltp([inst]).get(inst.key)}"}
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa
+        raise HTTPException(400, f"Connection failed: {e}"[:400])
+
+
+@app.post("/api/expiries/refresh", dependencies=ADMIN)
+def expiries():
+    from bot.hedge.expiry import save_expiry_list
+    s = load_settings()
+    try:
+        b = _broker(s.brokers.data_source)
+        b.connect()
+        b.load_instruments()
+        save_expiry_list(data.storage(), s.bot.signal_symbol, b.option_expiries())
+    except Exception as e:  # noqa
+        raise HTTPException(400, f"Could not fetch expiries: {e}"[:400])
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- option scan (no orders) / backtest
+@app.post("/api/scan/{side}", dependencies=ADMIN)
+def scan(side: str):
+    from bot.hedge.expiry import expiry_for
+    from bot.hedge.scanner import find_pair, range_text, strike_window
+    s = load_settings()
+    H = s.hedge
+    try:
+        b = _broker(s.brokers.data_source)
+        b.connect()
+        b.load_instruments()
+        exp, note = expiry_for(b.option_expiries(), H, now_ist().date())
+        if not exp:
+            return {"note": note or "No valid expiry", "pairs": []}
+        inst = b.signal_instrument(s.bot.signal_symbol)
+        ref = b.ltp([inst]).get(inst.key)
+        if not ref:
+            raise RuntimeError("no Nifty price from the broker")
+        _, strikes = strike_window(ref, int(H.strike_step), int(H.strike_scan_width))
+        chain = b.option_chain(exp, strikes)
+        _, m = find_pair(1 if side.upper() == "BUY" else -1, chain, ref, H)
+    except Exception as e:  # noqa
+        raise HTTPException(400, f"Scan failed: {e}"[:400])
+    return {"ref": ref, "expiry": exp.isoformat(), "rules": range_text(H), "note": note, "quotes": len(chain),
+            "pairs": [{"sell": f"{int(p.sell.strike)} {p.sell.opt_type}", "sell_ltp": p.sell.ltp, "sell_spread": p.sell.spread,
+                       "buy": f"{int(p.buy.strike)} {p.buy.opt_type}", "buy_ltp": p.buy.ltp, "buy_spread": p.buy.spread,
+                       "net": round(p.net, 2)} for p in m[:10]]}
+
+
+BT = {"state": "idle"}
+_bt_lock = threading.Lock()
+
+
+class Bt(BaseModel):
+    source: str = "broker"
+    days: int = 60
+
+
+def _bt_run(source: str, days: int):
+    try:
+        from backtest.runner import run_backtest
+        s = load_settings()
+        if source == "demo":
+            from tests.fakes import synthetic_1m
+            candles = synthetic_1m(days, 7)
+        else:
+            from bot.data.candle import session_open_dt
+            b = _broker(s.brokers.data_source)
+            b.connect()
+            b.load_instruments()
+            n = now_ist()
+            candles = b.candles_1m(b.signal_instrument(s.bot.signal_symbol), session_open_dt(n - timedelta(days=days)), n)
+        if not candles:
+            raise RuntimeError("no candles received")
+        res = run_backtest(candles, s.strategy, None, ROOT / "logs" / "backtest")
+        tr = charts.trade_dicts(res["trades"])
+        rs = [t.get("net_r") or 0 for t in tr if t.get("exit_time")]
+        win, loss = sum(r for r in rs if r > 0), -sum(r for r in rs if r < 0)
+        BT.update(state="done", result={"stats": res["stats"], "bars": res["bars"], "trades": tr,
+                  "label": f"{source} {days} days · {s.strategy.strategy_version} · {s.strategy.chart_timeframe}m",
+                  "profit_factor": round(win / loss, 2) if loss else None, "max_dd": charts.max_drawdown(rs)})
+    except Exception as e:  # noqa
+        BT.update(state="error", error=str(e)[:400])
+
+
+@app.post("/api/backtest", dependencies=ADMIN)
+def backtest(b: Bt):
+    n = now_ist()
+    if n.weekday() < 5 and 9 <= n.hour < 16:
+        raise HTTPException(409, "Backtests are blocked 09:00-16:00 on trading days so they cannot slow the bot")
+    if b.source not in ("broker", "demo") or not 10 <= b.days <= 365:
+        raise ValueError("days must be 10 - 365")
+    with _bt_lock:
+        if BT["state"] == "running":
+            raise HTTPException(409, "A backtest is already running")
+        BT.clear()
+        BT["state"] = "running"
+    threading.Thread(target=_bt_run, args=(b.source, b.days), daemon=True).start()
+    return {"ok": True}
+
+
+@app.get("/api/backtest", dependencies=USER)
+def backtest_result():
+    return BT
+
+
+# ---------------------------------------------------------------- built React app (frontend/dist next to this folder)
+DIST = (ROOT.parent / "frontend" / "dist").resolve()
+
+
+@app.get("/{path:path}")
+def site(path: str):
+    if path.startswith("api/"):
+        raise HTTPException(404, "Not found")
+    f = (DIST / path).resolve()
+    if path and f.is_relative_to(DIST) and f.is_file():
+        return FileResponse(f)
+    if (DIST / "index.html").exists():
+        return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})
+    raise HTTPException(404, "Frontend is not built")

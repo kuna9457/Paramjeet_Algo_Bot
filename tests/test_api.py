@@ -1,0 +1,112 @@
+"""API: login, roles, read-only default, settings validation. Local demo storage only."""
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient
+
+from bot.ui import process, settings_io
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    from api import auth, data, main
+    for k, v in (("NEXUS_API_DEMO", "1"), ("DASHBOARD_PASSWORD", "admin-pass-1"), ("VIEWER_PASSWORD", "view-pass-1"),
+                 ("API_ALLOW_CONTROL", "0")):
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(data, "FOLDER", tmp_path)
+    monkeypatch.setattr(data, "_st", None)
+    data.clear_cache()
+    auth._fails.clear()
+    started = []
+    monkeypatch.setattr(process, "start", lambda m: started.append(m) or {"pid": 1})
+    monkeypatch.setattr(process, "info", lambda: None)
+    monkeypatch.setattr(process, "KILL_FILE", tmp_path / "KILL")
+    monkeypatch.setattr(process, "STOP_FILE", tmp_path / "STOP")
+    cfg = tmp_path / "settings.yaml"
+    cfg.write_text(settings_io.DEFAULT_SETTINGS.read_text(encoding="utf-8"), encoding="utf-8")
+    real_read, real_save = settings_io.read_raw, settings_io.save
+    monkeypatch.setattr(settings_io, "read_raw", lambda path=cfg: real_read(path))
+    monkeypatch.setattr(settings_io, "save", lambda ch: real_save(ch, cfg))
+    monkeypatch.setattr(main, "DEFAULT_SETTINGS", cfg)
+    return TestClient(main.app), started
+
+
+H = {"X-Requested-With": "nexus"}
+READS = ("overview", "signals", "history", "chart", "logs", "settings", "brokers", "backtest", "broker-account")
+
+
+def login(c, pw="admin-pass-1"):
+    return c.post("/api/login", json={"password": pw})
+
+
+def test_everything_needs_login(api):
+    c, _ = api
+    for u in READS + ("me",):
+        assert c.get("/api/" + u).status_code == 401, u
+    c.cookies.set("nexus_session", "abc.def")
+    assert c.get("/api/me").status_code == 401
+
+
+def test_reads_work_and_hide_secrets(api, monkeypatch):
+    monkeypatch.setenv("UPSTOX_API_SECRET", "TOPSECRET")
+    c, _ = api
+    assert login(c).json() == {"role": "admin"}
+    for u in READS:
+        r = c.get("/api/" + u)
+        assert r.status_code == 200 and "TOPSECRET" not in r.text, u
+
+
+def test_wrong_password_is_limited(api):
+    c, _ = api
+    assert [login(c, "x").status_code for _ in range(9)] == [401] * 8 + [429]
+    assert login(c).status_code == 429
+
+
+def test_controls_off_by_default_viewer_and_foreign_pages_blocked(api, monkeypatch):
+    c, started = api
+    login(c)
+    assert c.post("/api/bot/start", json={"mode": "paper"}, headers=H).status_code == 403
+    monkeypatch.setenv("API_ALLOW_CONTROL", "1")
+    assert c.post("/api/bot/start", json={"mode": "paper"}).status_code == 403          # header missing
+    login(c, "view-pass-1")
+    for m, u in (("post", "bot/start"), ("post", "bot/stop"), ("post", "bot/kill"), ("put", "settings"), ("post", "scan/BUY"),
+                 ("post", "brokers/upstox/token"), ("post", "brokers/upstox/test"), ("post", "backtest"),
+                 ("post", "settings/restore"), ("post", "settings/preset/v9.2"), ("post", "expiries/refresh")):
+        body = {"mode": "paper", "on": True, "changes": {}, "url": "x"}
+        assert getattr(c, m)("/api/" + u, json=body, headers=H).status_code == 403, u
+    assert started == []
+
+
+def test_live_needs_typed_word_and_kill_blocks_start(api, monkeypatch):
+    c, started = api
+    monkeypatch.setenv("API_ALLOW_CONTROL", "1")
+    login(c)
+    assert c.post("/api/bot/start", json={"mode": "live"}, headers=H).status_code == 400
+    assert c.post("/api/bot/kill", json={"on": True}, headers=H).status_code == 400
+    assert c.post("/api/bot/start", json={"mode": "live", "confirm": "LIVE"}, headers=H).status_code == 200
+    c.post("/api/bot/kill", json={"on": True, "confirm": "KILL"}, headers=H)
+    assert c.post("/api/bot/start", json={"mode": "paper"}, headers=H).status_code == 409
+    assert started == ["live"]
+
+
+def test_settings_save_validates(api, monkeypatch):
+    c, _ = api
+    monkeypatch.setenv("API_ALLOW_CONTROL", "1")
+    login(c)
+
+    def put(d):
+        return c.put("/api/settings", json={"changes": d}, headers=H)
+    assert put({"hedge.hedge_max_premium": 60.5}).status_code == 200
+    val = {i["key"]: i["value"] for i in c.get("/api/settings").json()["items"]}
+    assert val["hedge.hedge_max_premium"] == 60.5
+    for bad in ({"hedge.nope": 1}, {"hedge.min_days_to_expiry": 1}, {"brokers.enabled": ["x"]}, {"bot.mode": "x"},
+                {"hedge.hedge_min_premium": "abc"}, {"hedge.hedge_min_premium": 90}, {"hedge.expiry_date": "a\nb"},
+                {"brokers.lots.upstox": 1.5}, {"brokers.lots.upstox": 0}):
+        assert put(bad).status_code == 400, bad
+
+
+def test_site_does_not_leak_files(api):
+    c, _ = api
+    assert c.get("/api/unknown").status_code == 404
+    for u in ("/..%2f..%2fnexus_smc_bot/.env", "/%2e%2e/%2e%2e/nexus_smc_bot/.env"):
+        assert "MONGO_URI" not in c.get(u).text
