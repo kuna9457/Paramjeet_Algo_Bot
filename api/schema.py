@@ -47,7 +47,7 @@ CHOICES = {
     "brokers.data_source": ["upstox", "zerodha"], "brokers.product": ["NRML", "MIS"],
     "brokers.order_type": ["LIMIT", "MARKET"], "brokers.leg_order": ["buy_first", "simultaneous"],
     "hedge.expiry_mode": ["min_days", "nearest_weekly", "next_weekly", "current_monthly", "next_monthly", "fixed_date"],
-    "hedge.strike_mode": ["atm_offset", "premium_band"],
+    "hedge.strike_mode": ["atm_premium", "atm_offset", "premium_band"],
     "hedge.sell_otm_points": [0, 50, 100, 150],
     "hedge.hedge_otm_points": [100, 150, 200, 250, 300, 350, 400],
     "hedge.buy_strike_rule": ["any", "ends_with_00", "ends_with_50"],
@@ -70,7 +70,7 @@ SECTION_TITLES = {"bot": "Bot & chart", "brokers": "Brokers & orders", "hedge": 
                   "safety": "Safety", "alerts": "Alerts", "storage": "Storage", "strategy": "Strategy (Pine inputs)"}
 
 HEDGE_TITLES = {
-    "strike_mode": "Strike rule (atm_offset = sell ATM / OTM + fixed hedge · premium_band = by premium)",
+    "strike_mode": "Strike rule (atm_premium = ATM/OTM by premium, no distance limit · atm_offset = fixed points OTM · premium_band = old rule)",
     "sell_otm_points": "Sell strike: ATM up to this many points OTM", "hedge_otm_points": "Hedge strike: points OTM from ATM",
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
     "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",

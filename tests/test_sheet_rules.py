@@ -164,3 +164,36 @@ def test_trade_end_to_end_with_sheet_rules(tmp_path, monkeypatch):
     c = bot.open_combos()[0]
     assert c["expiry"] == "2026-11-17"                                # 8 days left, not the 1-day expiry
     assert (c["sell"]["strike"], c["buy"]["strike"], c["sell"]["type"]) == (23500, 23350, "PE")   # sold 00, hedge 50
+
+
+# ------------------------------------------------------------------ atm_premium: no points-OTM limits, premium decides
+PREM = {"strike_mode": "atm_premium", "atm_sell_strike_rule": "ends_with_00", "atm_buy_strike_rule": "ends_with_50",
+        "atm_sell_min_premium": 135, "atm_sell_max_premium": 175, "hedge_min_premium": 65, "hedge_max_premium": 85}
+
+
+def prem_chain():
+    pe = {25750: 225, 25700: 190, 25650: 172, 25600: 148, 25550: 125, 25500: 104, 25450: 86, 25400: 79, 25350: 70,
+          25300: 61, 25250: 55}
+    ce = {k: max(5, 300 - (k - 25450) * 0.9) for k in range(25450, 26300, 50)}
+    return [q(k, "PE", p, p - 0.1, p + 0.1) for k, p in pe.items()] + [q(k, "CE", p, p - 0.1, p + 0.1) for k, p in ce.items()]
+
+
+def test_atm_premium_sells_atm_or_otm_and_hedges_nearest_in_range():
+    best, m = find_pair(1, prem_chain(), 25612.0, cfg(**PREM))
+    # 25650 PE (172) is in range but in the money -> never sold; 25600 ATM (148) is
+    # 25450 PE (86) above the hedge max, 25350 PE (70) is the nearest 50-ending strike in 65-85
+    assert (best.sell.strike, best.buy.strike) == (25600, 25350)
+    assert all(p.sell.strike <= 25600 and p.buy.strike < p.sell.strike for p in m)
+
+
+def test_atm_premium_far_otm_sell_allowed_and_skip_when_nothing_fits():
+    best, _ = find_pair(1, prem_chain(), 25612.0, cfg(**{**PREM, "atm_sell_min_premium": 100, "atm_sell_max_premium": 110}))
+    assert best.sell.strike == 25500                       # 100 points OTM: no distance limit any more
+    assert find_pair(1, prem_chain(), 25612.0, cfg(**{**PREM, "hedge_min_premium": 90, "hedge_max_premium": 95}))[0] is None
+
+
+def test_atm_premium_calls_mirror():
+    best, _ = find_pair(-1, prem_chain(), 25612.0, cfg(**{**PREM, "atm_sell_min_premium": 0, "atm_sell_max_premium": 0,
+                                                            "hedge_min_premium": 0, "hedge_max_premium": 0}))
+    assert best.sell.opt_type == "CE" and best.sell.strike >= 25600 and best.buy.strike > best.sell.strike
+    assert int(best.sell.strike) % 100 == 0 and int(best.buy.strike) % 100 == 50

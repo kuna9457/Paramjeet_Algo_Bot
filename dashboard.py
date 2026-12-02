@@ -77,7 +77,7 @@ CHOICES = {
     "brokers.data_source": ["upstox", "zerodha"], "brokers.product": ["NRML", "MIS"],
     "brokers.order_type": ["LIMIT", "MARKET"], "brokers.leg_order": ["buy_first", "simultaneous"],
     "hedge.expiry_mode": ["min_days", "nearest_weekly", "next_weekly", "current_monthly", "next_monthly", "fixed_date"],
-    "hedge.strike_mode": ["atm_offset", "premium_band"],
+    "hedge.strike_mode": ["atm_premium", "atm_offset", "premium_band"],
     "hedge.sell_otm_points": [0, 50, 100, 150],
     "hedge.hedge_otm_points": [100, 150, 200, 250, 300, 350, 400],
     "hedge.buy_strike_rule": ["any", "ends_with_00", "ends_with_50"],
@@ -539,7 +539,7 @@ def _push_settings():
 
 
 HEDGE_TITLES = {
-    "strike_mode": "Strike rule (atm_offset = sell ATM / OTM + fixed hedge · premium_band = by premium)",
+    "strike_mode": "Strike rule (atm_premium = ATM/OTM by premium, no distance limit · atm_offset = fixed points OTM · premium_band = old rule)",
     "sell_otm_points": "Sell strike: ATM up to this many points OTM", "hedge_otm_points": "Hedge strike: points OTM from ATM",
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
     "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",
@@ -665,7 +665,23 @@ def hedge_layout(flat, comments) -> dict:
     BAND_KEYS = {"sell_strike_rule", "sell_min_premium", "sell_max_premium", "buy_strike_rule", "hedge_diff_min",
                  "hedge_diff_max"}
     cs, cb = st.columns(2)
-    if smode == "atm_offset":
+    if smode == "atm_premium":
+        used.update(BAND_KEYS | {"sell_otm_points", "hedge_otm_points"})
+        with cs:
+            st.markdown("**🔴 SELL leg** (ATM or out of the money, any distance)")
+            w("atm_sell_strike_rule")
+            st.markdown("Sell leg premium (0 = no limit)")
+            w("atm_sell_min_premium")
+            w("atm_sell_max_premium")
+        with cb:
+            st.markdown("**🟢 BUY leg – hedge** (nearest strike beyond the sold one)")
+            w("atm_buy_strike_rule")
+            st.markdown("Buy leg premium (0 = no limit)")
+            w("hedge_min_premium")
+            w("hedge_max_premium")
+        st.caption("No points-OTM limits: the highest-premium sold strike inside its range, hedged with the nearest "
+                   "strike beyond it inside the hedge range.")
+    elif smode == "atm_offset":
         used.update(BAND_KEYS)
         with cs:
             st.markdown("**🔴 SELL leg** (PUT on BUY signal · CALL on SELL signal)")

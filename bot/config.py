@@ -163,8 +163,8 @@ def _validate_hedge(h: dict) -> None:
         if rule not in ("any", "ends_with_00", "ends_with_50"):
             raise ValueError(f"hedge.{key} must be any / ends_with_00 / ends_with_50, got {rule!r}")
     mode = h.get("strike_mode", "premium_band")
-    if mode not in ("atm_offset", "premium_band"):
-        raise ValueError(f"hedge.strike_mode must be atm_offset / premium_band, got {mode!r}")
+    if mode not in ("atm_offset", "atm_premium", "premium_band"):
+        raise ValueError(f"hedge.strike_mode must be atm_offset / atm_premium / premium_band, got {mode!r}")
     step = int(h.get("strike_step", 50) or 50)
     so, ho = int(h.get("sell_otm_points", 50) or 0), int(h.get("hedge_otm_points", 200) or 0)
     if so < 0 or so % step or ho % step:

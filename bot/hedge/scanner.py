@@ -81,7 +81,7 @@ def _band_text(lo: float, hi: float) -> str:
     return f"<= {hi:g}" if hi else "any"
 
 
-STRIKE_MODES = ("atm_offset", "premium_band")
+STRIKE_MODES = ("atm_offset", "atm_premium", "premium_band")
 ATM_SELL_BAND = ("atm_sell_min_premium", "atm_sell_max_premium")
 
 
@@ -97,6 +97,10 @@ def range_text(cfg) -> str:
     bb = band(cfg, *BUY_BAND)
     if any(bb):
         tail = f", hedge premium {_band_text(*bb)}" + tail
+    if cfg.get("strike_mode", "premium_band") == "atm_premium":
+        sr, br = cfg.get("atm_sell_strike_rule", "any"), cfg.get("atm_buy_strike_rule", "any")
+        return (f"sell ATM/OTM {sr} premium {_band_text(*band(cfg, *ATM_SELL_BAND))}, hedge {br} beyond it"
+                + (tail if any(band(cfg, *BUY_BAND)) else ", hedge premium any" + tail))
     if cfg.get("strike_mode", "premium_band") == "atm_offset":
         so, ho = int(cfg.get("sell_otm_points", 50) or 0), int(cfg.get("hedge_otm_points", 200) or 0)
         sell = "ATM" + (f" to {so} OTM" if so else "")
@@ -134,6 +138,22 @@ def _atm_pairs(direction, quotes, ref_price, atm, step, cfg) -> List[HedgePair]:
             if _in_band(s.ltp, *sb) and (s.strike - hedge.strike) * otm < 0]
 
 
+def _atm_premium_pairs(direction, quotes, ref_price, atm, cfg) -> List[HedgePair]:
+    """No distance limits: sell any ATM / OTM strike with the right ending whose premium is in the sell range,
+    hedge with the strike nearest beyond it with the right ending whose premium is in the hedge range."""
+    otm = -1 if direction == 1 else 1                         # puts: lower strikes are OTM, calls: higher
+    sb, bb = band(cfg, *ATM_SELL_BAND), band(cfg, *BUY_BAND)
+    sells = [q for q in quotes if (q.strike - atm) * otm >= 0 and _strike_ok(q.strike, cfg.get("atm_sell_strike_rule", "any"))
+             and _in_band(q.ltp, *sb)]
+    buys = [q for q in quotes if _strike_ok(q.strike, cfg.get("atm_buy_strike_rule", "any")) and _in_band(q.ltp, *bb)]
+    out = []
+    for s in sells:
+        beyond = [b for b in buys if (b.strike - s.strike) * otm > 0]
+        if beyond:
+            out.append(HedgePair(direction, min(beyond, key=lambda b: abs(b.strike - s.strike)), s, ref_price, atm))
+    return out
+
+
 def find_pair(direction: int, chain: List[OptionQuote], ref_price: float, cfg) -> Tuple[Optional[HedgePair], List[HedgePair]]:
     step = int(cfg.get("strike_step", 50))
     width = int(cfg.get("strike_scan_width", 10))
@@ -145,7 +165,10 @@ def find_pair(direction: int, chain: List[OptionQuote], ref_price: float, cfg) -
     opt = "PE" if direction == 1 else "CE"
     quotes = [q for q in chain if q.opt_type == opt and q.strike in wset and q.ltp >= min_prem
               and _spread_ok(q, max_spread)]
-    if cfg.get("strike_mode", "premium_band") == "atm_offset":
+    mode = cfg.get("strike_mode", "premium_band")
+    if mode == "atm_premium":
+        matches = _atm_premium_pairs(direction, quotes, ref_price, atm, cfg)
+    elif mode == "atm_offset":
         matches = _atm_pairs(direction, quotes, ref_price, atm, step, cfg)
     else:
         matches = _premium_pairs(direction, quotes, ref_price, atm, cfg)
