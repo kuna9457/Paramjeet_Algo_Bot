@@ -31,7 +31,7 @@ async def _life(_):
 app = FastAPI(title="Nexus SMC API", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_life)
 app.add_middleware(CORSMiddleware, allow_origins=auth.origins(), allow_methods=["GET", "POST", "PUT"],
                    allow_headers=["Authorization", "Content-Type", "X-Requested-With"], max_age=600)
-USER, ADMIN = [Depends(auth.user)], [Depends(auth.admin)]
+USER, ADMIN, BROKER = [Depends(auth.user)], [Depends(auth.admin)], [Depends(auth.broker_admin)]
 BROKERS = ("upstox", "zerodha")
 
 
@@ -314,7 +314,7 @@ def brokers(role: str = Depends(auth.user)):
         key, sec = (env("UPSTOX_API_KEY"), env("UPSTOX_API_SECRET")) if n == "upstox" else (env("KITE_API_KEY"), env("KITE_API_SECRET"))
         red = env("UPSTOX_REDIRECT_URI") if n == "upstox" else "-"
         ready, url = bool(key and sec and red), ""
-        if ready and role == "admin":
+        if ready:
             try:
                 if n == "upstox":
                     url = UpstoxBroker.login_url(key, red)
@@ -324,7 +324,8 @@ def brokers(role: str = Depends(auth.user)):
             except Exception:  # noqa
                 pass
         out.append({"name": n, **data.token_state(n), "enabled": n in (s.brokers.enabled or []), "configured": ready,
-                    "data_source": s.brokers.data_source == n, "login_url": url, "lots": (s.brokers.lots or {}).get(n)})
+                    "data_source": s.brokers.data_source == n, "login_url": url, "lots": (s.brokers.lots or {}).get(n),
+                    "keys": {f: {"set": bool(env(f)), "hint": _hint(f)} for f in KEY_FIELDS[n]}})
     return out
 
 
@@ -332,7 +333,58 @@ class Tok(BaseModel):
     url: str
 
 
-@app.post("/api/brokers/{name}/token", dependencies=ADMIN)
+KEY_FIELDS = {"upstox": ("UPSTOX_API_KEY", "UPSTOX_API_SECRET", "UPSTOX_REDIRECT_URI"),
+              "zerodha": ("KITE_API_KEY", "KITE_API_SECRET")}
+SECRET_FIELDS = ("UPSTOX_API_SECRET", "KITE_API_SECRET")
+
+
+def _hint(f: str) -> str:
+    """Enough to recognise a value, never the secret itself."""
+    v = env(f)
+    if not v:
+        return ""
+    if f.endswith("REDIRECT_URI"):
+        return v
+    return ("•••• " + v[-4:]) if f not in SECRET_FIELDS and len(v) > 8 else "••••"
+
+
+class Keys(BaseModel):
+    values: dict
+
+
+@app.put("/api/brokers/{name}/keys", dependencies=BROKER)
+def broker_keys(name: str, b: Keys):
+    """Save new API key / secret / redirect URL into the server .env. Empty = keep the saved value."""
+    import os
+    import re
+    from dotenv import set_key
+    if name not in BROKERS:
+        raise HTTPException(404, "Unknown broker")
+    new = {k: str(v).strip() for k, v in b.values.items() if str(v or "").strip()}
+    for k, v in new.items():
+        if k not in KEY_FIELDS[name]:
+            raise ValueError(f"Unknown field {k}")
+        if k.endswith("REDIRECT_URI"):
+            if not re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d+)?(/[A-Za-z0-9._~/\-]*)?", v):
+                raise ValueError("Redirect URL must be a plain https:// address")
+        elif not re.fullmatch(r"[A-Za-z0-9\-_]{4,128}", v):
+            raise ValueError(f"{k} has invalid characters")
+    if not new:
+        raise ValueError("Nothing to save")
+    envp = ROOT / ".env"
+    if not envp.exists():
+        envp.touch(mode=0o600)
+    for k, v in new.items():
+        set_key(str(envp), k, v, quote_mode="never")
+        os.environ[k] = v
+    if "UPSTOX_API_KEY" in new:          # the old login token belongs to the old app
+        data.storage().upsert("tokens", {"broker": "upstox"}, {"broker": "upstox", "token": "", "day": "",
+                                                              "saved_at": now_ist().isoformat()})
+    data.clear_cache()
+    return {"saved": sorted(new), "note": "Log in again with the new app. Restart the bot (Stop, Start) so it uses the new login."}
+
+
+@app.post("/api/brokers/{name}/token", dependencies=BROKER)
 def broker_token(name: str, b: Tok):
     if name not in BROKERS:
         raise HTTPException(404, "Unknown broker")
@@ -352,7 +404,7 @@ def broker_token(name: str, b: Tok):
     return {"ok": True}
 
 
-@app.post("/api/brokers/{name}/test", dependencies=ADMIN)
+@app.post("/api/brokers/{name}/test", dependencies=BROKER)
 def broker_test(name: str):
     try:
         b = _broker(name)

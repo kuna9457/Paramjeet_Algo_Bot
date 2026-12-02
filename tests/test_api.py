@@ -119,6 +119,31 @@ def test_cors_frontend_gets_token_others_do_not(api, monkeypatch):
     assert c.get("/api/me", headers={"Authorization": "Bearer x" + tok}).status_code == 401
 
 
+def test_broker_keys_and_login_work_with_controls_off(api, tmp_path, monkeypatch):
+    from api import main
+    monkeypatch.setattr(main, "ROOT", tmp_path)
+    for k in ("UPSTOX_API_KEY", "UPSTOX_API_SECRET", "UPSTOX_REDIRECT_URI"):
+        monkeypatch.setenv(k, "")
+    c, _ = api
+    login(c)
+    put = lambda d, h=H: c.put("/api/brokers/upstox/keys", json={"values": d}, headers=h)
+    ok = {"UPSTOX_API_KEY": "abcd-1234-efgh-5678", "UPSTOX_API_SECRET": "s3cretVALUE", "UPSTOX_REDIRECT_URI": "https://x.vercel.app/broker"}
+    assert put(ok).status_code == 200
+    env = (tmp_path / ".env").read_text()
+    assert "UPSTOX_API_SECRET=s3cretVALUE" in env and "UPSTOX_API_KEY=abcd-1234-efgh-5678" in env
+    up = [b for b in c.get("/api/brokers").json() if b["name"] == "upstox"][0]
+    assert "s3cretVALUE" not in str(up) and up["configured"] and up["keys"]["UPSTOX_API_KEY"]["hint"] == "•••• 5678"
+    assert "x.vercel.app" in up["login_url"]
+    assert put({"UPSTOX_API_SECRET": ""}).status_code == 400                          # empty = keep, nothing to save
+    for bad in ({"UPSTOX_API_SECRET": "a\nMONGO_URI=x"}, {"UPSTOX_REDIRECT_URI": "http://x"}, {"KITE_API_KEY": "abcdef"},
+                {"MONGO_URI": "mongodb://x"}):
+        assert put(bad).status_code == 400, bad
+    assert put(ok, {}).status_code == 403
+    login(c, "view-pass-1")
+    assert put(ok).status_code == 403
+    assert c.post("/api/brokers/upstox/token", json={"url": "x"}, headers=H).status_code == 403
+
+
 def test_site_does_not_leak_files(api):
     c, _ = api
     assert c.get("/api/unknown").status_code == 404

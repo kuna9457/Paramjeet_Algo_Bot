@@ -76,6 +76,15 @@ def control_on() -> bool:
     return env("API_ALLOW_CONTROL") == "1"
 
 
+def broker_admin(request: Request, role: str = Depends(user)) -> str:
+    """Broker login and API keys: admin only, from our own page. Works even when bot controls are off."""
+    if role != "admin":
+        raise HTTPException(403, "View-only login")
+    if request.headers.get("x-requested-with") != "nexus":
+        raise HTTPException(403, "Bad request origin")
+    return role
+
+
 def admin(request: Request, role: str = Depends(user)) -> str:
     """Every changing call: admin only, our own page only, and only where control is switched on (the server)."""
     if role != "admin":
