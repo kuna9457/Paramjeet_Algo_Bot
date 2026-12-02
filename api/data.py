@@ -80,7 +80,7 @@ def bot_state() -> dict:
     doc = cached("status", 2, lambda: storage().find_one("status", {"id": "bot"})) or {}
     a = age(doc.get("updated_at"))
     running = a is not None and a < 40 and doc.get("state") not in ("STOPPED", "KILLED")
-    return {**doc, "running": running, "age": a, "state": doc.get("state", "STOPPED") if running else "STOPPED",
+    return {**doc, "running": running, "age": a, "tick_age": age(doc.get("ltp_at")), "candle_age": age(doc.get("last_candle_at")), "state": doc.get("state", "STOPPED") if running else "STOPPED",
             "last_state": doc.get("state"), "kill": process.KILL_FILE.exists()}
 
 
