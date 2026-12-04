@@ -165,13 +165,12 @@ NEW_KEYS = {
         "  atm_sell_max_premium: 0     # atm_offset: sold leg premium must be <= this (0 = no limit)",
         "  hedge_min_premium: 0        # BUY (hedge) leg premium must be >= this, else the trade is skipped (0 = no limit)",
         "  hedge_max_premium: 0        # BUY (hedge) leg premium must be <= this, else the trade is skipped (0 = no limit)",
-        "  max_bid_ask_spread: 0.30    # both legs: skip an option whose bid-ask spread is wider than this in Rs (0 = off)",
     ),
 }
 NEW_STRATEGY_KEYS = NEW_KEYS["strategy"]   # kept for backwards compatibility
 # Hedge keys of the old debit/credit pair modes - no longer used, removed from older settings files.
 LEGACY_KEYS = {"hedge": ("pair_mode", "range_min", "range_max", "credit_min", "credit_max",
-                         "buy_min_premium", "buy_max_premium")}
+                         "buy_min_premium", "buy_max_premium", "max_bid_ask_spread")}
 NL = chr(10)
 
 

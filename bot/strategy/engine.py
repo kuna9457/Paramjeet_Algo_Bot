@@ -1235,7 +1235,8 @@ class NexusEngine:
             if self.activeTradeDir == d:
                 events.append(Event("TP1", bi, tstr, d, price=self.tp1Price))
 
-        if s.enableBreakEven and self.tp1Hit and bi > self.tp1HitBarIndex:
+        bar_sl = self.slPrice                 # this candle is still checked against the stop it started with
+        if s.enableBreakEven and self.tp1Hit:   # move to entry at once (same candle as TP1), not one candle later
             new_sl = max(self.slPrice, self.entryPrice) if d == 1 else min(self.slPrice, self.entryPrice)
             if new_sl != self.slPrice:
                 self.slPrice = new_sl
@@ -1243,16 +1244,16 @@ class NexusEngine:
                     events.append(Event("SL_MOVE", bi, tstr, d, sl=new_sl, reason="BREAK_EVEN"))
 
         if d == 1:
-            sl_hit = low <= self.slPrice or open_ <= self.slPrice
+            sl_hit = low <= bar_sl or open_ <= bar_sl
             tgt_hit = high >= self.targetPrice or open_ >= self.targetPrice
-            sl_exit_px = open_ if open_ <= self.slPrice else self.slPrice
+            sl_exit_px = open_ if open_ <= bar_sl else bar_sl
         else:
-            sl_hit = high >= self.slPrice or open_ >= self.slPrice
+            sl_hit = high >= bar_sl or open_ >= bar_sl
             tgt_hit = low <= self.targetPrice or open_ <= self.targetPrice
-            sl_exit_px = open_ if open_ >= self.slPrice else self.slPrice
+            sl_exit_px = open_ if open_ >= bar_sl else bar_sl
 
         isRealBe = (s.enableBreakEven and self.tp1Hit and bi > self.tp1HitBarIndex
-                    and ((self.slPrice >= self.entryPrice) if d == 1 else (self.slPrice <= self.entryPrice)))
+                    and ((bar_sl >= self.entryPrice) if d == 1 else (bar_sl <= self.entryPrice)))
         if self.v92:
             # Pine runs this block even when a CHoCH closed the trade earlier in the same bar, so mirror it
             if sl_hit:

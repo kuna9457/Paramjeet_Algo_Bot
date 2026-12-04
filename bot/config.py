@@ -179,8 +179,6 @@ def _validate_hedge(h: dict) -> None:
     if mode == "atm_offset" and h.get("atm_sell_strike_rule", "any") != "any" and so < 50:
         raise ValueError("hedge.sell_otm_points must be at least 50 when the sold strike must end with 00 / 50 "
                          "(otherwise there is no trade whenever ATM has the other ending)")
-    if float(h.get("max_bid_ask_spread", 0) or 0) < 0:
-        raise ValueError("hedge.max_bid_ask_spread cannot be negative")
     if h.get("expiry_mode") == "min_days" and int(h.get("min_days_to_expiry", 7) or 0) < 2:
         raise ValueError("hedge.min_days_to_expiry must be at least 2 (never trade 0 / 1 day to expiry)")
 

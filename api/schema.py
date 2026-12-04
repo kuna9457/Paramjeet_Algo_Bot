@@ -75,7 +75,7 @@ HEDGE_TITLES = {
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
     "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",
     "sell_min_premium": "Sell leg MIN premium", "sell_max_premium": "Sell leg MAX premium",
-    "max_bid_ask_spread": "Max bid-ask spread per leg (₹)", "min_days_to_expiry": "Min days to expiry",
+    "min_days_to_expiry": "Min days to expiry",
     "max_days_to_expiry": "Max days to expiry (0 = no limit)",
     "atm_sell_strike_rule": "Sold strike must end with", "atm_buy_strike_rule": "Hedge strike must end with",
 }

@@ -544,7 +544,7 @@ HEDGE_TITLES = {
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
     "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",
     "sell_min_premium": "Sell leg MIN premium", "sell_max_premium": "Sell leg MAX premium",
-    "max_bid_ask_spread": "Max bid-ask spread per leg (₹)", "min_days_to_expiry": "Min days to expiry",
+    "min_days_to_expiry": "Min days to expiry",
     "max_days_to_expiry": "Max days to expiry (0 = no limit)",
     "atm_sell_strike_rule": "Sold strike must end with", "atm_buy_strike_rule": "Hedge strike must end with",
 }
@@ -723,11 +723,8 @@ def hedge_layout(flat, comments) -> dict:
                    "(e.g. closest to 55), then buys the nearest hedge strike beyond it where Sell − Buy premium is inside "
                    "the range (e.g. sell 52, range 10-15 → hedge premium 37-42). "
                    "Strike rule: any / ends_with_00 / ends_with_50.")
-    c1, c2 = st.columns(2)
+    c1, _ = st.columns(2)
     with c1:
-        w("max_bid_ask_spread")
-        st.caption("Both legs: an option whose bid-ask spread is wider than this (₹) is skipped. 0 = off.")
-    with c2:
         w("min_leg_premium")
     st.divider()
     st.markdown("##### 3 · Strike scan")

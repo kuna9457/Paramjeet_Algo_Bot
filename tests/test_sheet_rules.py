@@ -1,5 +1,5 @@
 """Client sheet rules for the option legs: expiry with >= 7 days left, sell ATM / 50 OTM + hedge 200 OTM,
-bid-ask <= Rs 0.30, sell-leg premium min / max, 2 lots."""
+sell-leg premium min / max, 2 lots."""
 from datetime import date, datetime
 from pathlib import Path
 
@@ -16,8 +16,7 @@ from bot.ui import settings_io
 from tests.test_runner import make_bot
 
 ATM = Section({"strike_mode": "atm_offset", "sell_otm_points": 50, "hedge_otm_points": 200,
-               "atm_sell_min_premium": 0, "atm_sell_max_premium": 0, "max_bid_ask_spread": 0.30,
-               "strike_step": 50, "strike_scan_width": 20, "min_leg_premium": 5})
+               "atm_sell_min_premium": 0, "atm_sell_max_premium": 0, "strike_step": 50, "strike_scan_width": 20, "min_leg_premium": 5})
 
 
 def q(k, t, p, bid=0.0, ask=0.0):
@@ -76,17 +75,10 @@ def test_sell_leg_premium_min_max_picks_the_strike():
     assert find_pair(1, chain_example(), 25900.0, cfg(sell_otm_points=0))[1][0].sell.strike == 25900
 
 
-def test_bid_ask_spread_filter():
-    ch = chain_example()
-    ch = [q(25900, "PE", 130, 129.5, 130.5) if (x.strike, x.opt_type) == (25900, "PE") else x for x in ch]
-    best, matches = find_pair(1, ch, 25900.0, ATM)
-    assert [m.sell.strike for m in matches] == [25850]   # ATM spread 1.00 > 0.30 -> skipped
-    wide_hedge = [q(25700, "PE", 52, 51.0, 52.5) if (x.strike, x.opt_type) == (25700, "PE") else x for x in ch]
-    assert find_pair(1, wide_hedge, 25900.0, ATM)[0] is None
-    assert find_pair(1, wide_hedge, 25900.0, cfg(max_bid_ask_spread=0))[0] is not None    # 0 = off
-    no_depth = [q(x.strike, x.opt_type, x.ltp) for x in ch]
-    assert find_pair(1, no_depth, 25900.0, ATM)[0] is not None                             # no depth data -> allowed
-    assert "bid-ask 0.20" in find_pair(1, chain_example(), 25900.0, ATM)[0].describe()
+def test_wide_bid_ask_spread_no_longer_filters():
+    ch = [q(x.strike, x.opt_type, x.ltp, x.ltp - 5, x.ltp + 5) for x in chain_example()]
+    assert find_pair(1, ch, 25900.0, ATM)[0] is not None
+    assert "bid-ask 10.00" in find_pair(1, ch, 25900.0, ATM)[0].describe()      # still shown, never a filter
 
 
 # ------------------------------------------------------------------ strike endings: sold 00, hedge 50
@@ -125,17 +117,16 @@ def test_sell_otm_0_with_an_ending_rule_is_rejected(tmp_path):
 
 
 def test_range_text():
-    assert range_text(ATM) == "sell ATM to 50 OTM, hedge ~200 OTM, bid-ask <= 0.3"
-    assert range_text(cfg(atm_sell_max_premium=120)) == "sell ATM to 50 OTM (premium <= 120), hedge ~200 OTM, bid-ask <= 0.3"
-    assert range_text(cfg(**ENDINGS)) == "sell ATM to 50 OTM ends_with_00, hedge ~200 OTM ends_with_50, bid-ask <= 0.3"
+    assert range_text(ATM) == "sell ATM to 50 OTM, hedge ~200 OTM"
+    assert range_text(cfg(atm_sell_max_premium=120)) == "sell ATM to 50 OTM (premium <= 120), hedge ~200 OTM"
+    assert range_text(cfg(**ENDINGS)) == "sell ATM to 50 OTM ends_with_00, hedge ~200 OTM ends_with_50"
 
 
 # ------------------------------------------------------------------ settings
 def test_shipped_settings_follow_the_sheet():
     S = load_settings()
     h = S.hedge
-    assert (h.expiry_mode, h.min_days_to_expiry, h.strike_mode, h.sell_otm_points, h.hedge_otm_points,
-            h.max_bid_ask_spread) == ("min_days", 7, "atm_offset", 50, 200, 0.30)
+    assert (h.expiry_mode, h.min_days_to_expiry, h.strike_mode, h.sell_otm_points, h.hedge_otm_points) == ("min_days", 7, "atm_offset", 50, 200)
     assert S.brokers.lots == {"upstox": 2, "zerodha": 2}
 
 
@@ -144,7 +135,7 @@ def test_validation(tmp_path):
     p.write_text(Path(settings_io.DEFAULT_SETTINGS).read_text(encoding="utf-8"), encoding="utf-8")
     for bad in ({("hedge", "min_days_to_expiry"): 1}, {("hedge", "hedge_otm_points"): 225},
                 {("hedge", "hedge_otm_points"): 50}, {("hedge", "atm_sell_min_premium"): 200, ("hedge", "atm_sell_max_premium"): 100},
-                {("hedge", "max_bid_ask_spread"): -1}, {("hedge", "strike_mode"): "delta"}):
+                {("hedge", "strike_mode"): "delta"}):
         with pytest.raises(ValueError):
             settings_io.save(bad, p)
     settings_io.save({("hedge", "atm_sell_max_premium"): 150}, p)

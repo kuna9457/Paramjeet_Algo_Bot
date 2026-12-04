@@ -77,7 +77,7 @@ def combo_open_msg(tid: str, combo: dict) -> str:
 
 def tp1_msg(tid: str, ev, entry: Optional[float], sl_now: Optional[float]) -> str:
     return (f"🎯 TP1 REACHED  [{tid}]\nNifty touched {_f(ev.price)}.\n"
-            f"Stop-loss is now {_f(sl_now)}; it trails to entry {_f(entry)} from the next candle.")
+            f"Stop-loss trailed to entry {_f(entry)} (break-even) now.")
 
 
 def sl_move_msg(tid: str, old_sl: Optional[float], new_sl: Optional[float], entry: Optional[float]) -> str:

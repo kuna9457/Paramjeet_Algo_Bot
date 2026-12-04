@@ -9,7 +9,6 @@ strike_mode = atm_offset (client sheet, default):
 strike_mode = premium_band:
     sell the richest option inside sell_min_premium .. sell_max_premium (sell_strike_rule), hedge with the nearest
     strike beyond it where SellPremium - BuyPremium is inside hedge_diff_min .. hedge_diff_max (buy_strike_rule).
-Both modes: each leg's bid-ask spread must be <= max_bid_ask_spread rupees (0 = off; quotes without depth pass).
 When several pairs qualify, the one with the highest sell premium wins.
 """
 from __future__ import annotations
@@ -85,22 +84,14 @@ STRIKE_MODES = ("atm_offset", "atm_premium", "premium_band")
 ATM_SELL_BAND = ("atm_sell_min_premium", "atm_sell_max_premium")
 
 
-def _spread_ok(q: OptionQuote, max_spread: float) -> bool:
-    sp = q.spread
-    return not max_spread or sp is None or sp <= max_spread + 1e-9
-
-
 def range_text(cfg) -> str:
     """Short description of the leg rules, used in alerts and the signal log."""
-    sp = float(cfg.get("max_bid_ask_spread", 0) or 0)
-    tail = f", bid-ask <= {sp:g}" if sp else ""
     bb = band(cfg, *BUY_BAND)
-    if any(bb):
-        tail = f", hedge premium {_band_text(*bb)}" + tail
+    tail = f", hedge premium {_band_text(*bb)}" if any(bb) else ""
     if cfg.get("strike_mode", "premium_band") == "atm_premium":
         sr, br = cfg.get("atm_sell_strike_rule", "any"), cfg.get("atm_buy_strike_rule", "any")
         return (f"sell ATM/OTM {sr} premium {_band_text(*band(cfg, *ATM_SELL_BAND))}, hedge {br} beyond it"
-                + (tail if any(band(cfg, *BUY_BAND)) else ", hedge premium any" + tail))
+                + (tail or ", hedge premium any"))
     if cfg.get("strike_mode", "premium_band") == "atm_offset":
         so, ho = int(cfg.get("sell_otm_points", 50) or 0), int(cfg.get("hedge_otm_points", 200) or 0)
         sell = "ATM" + (f" to {so} OTM" if so else "")
@@ -158,13 +149,11 @@ def find_pair(direction: int, chain: List[OptionQuote], ref_price: float, cfg) -
     step = int(cfg.get("strike_step", 50))
     width = int(cfg.get("strike_scan_width", 10))
     min_prem = float(cfg.get("min_leg_premium", 0) or 0)
-    max_spread = float(cfg.get("max_bid_ask_spread", 0) or 0)
     atm, window = strike_window(ref_price, step, width)
     wset = set(window)
 
     opt = "PE" if direction == 1 else "CE"
-    quotes = [q for q in chain if q.opt_type == opt and q.strike in wset and q.ltp >= min_prem
-              and _spread_ok(q, max_spread)]
+    quotes = [q for q in chain if q.opt_type == opt and q.strike in wset and q.ltp >= min_prem]
     mode = cfg.get("strike_mode", "premium_band")
     if mode == "atm_premium":
         matches = _atm_premium_pairs(direction, quotes, ref_price, atm, cfg)

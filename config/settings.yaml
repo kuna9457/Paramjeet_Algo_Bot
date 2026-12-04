@@ -50,7 +50,6 @@ hedge:
   atm_sell_max_premium: 0     # atm_offset: sold leg premium must be <= this (0 = no limit)
   hedge_min_premium: 0        # BUY (hedge) leg premium must be >= this, else the trade is skipped (0 = no limit)
   hedge_max_premium: 0        # BUY (hedge) leg premium must be <= this, else the trade is skipped (0 = no limit)
-  max_bid_ask_spread: 0.30    # both legs: skip an option whose bid-ask spread is wider than this in Rs (0 = off)
   sell_min_premium: 0         # premium_band: SELL leg premium band (0 = no limit). The bot sells the richest option inside it
   sell_max_premium: 55        # e.g. 55 -> sells the put/call whose premium is closest to 55 without going over
   hedge_diff_min: 10          # Sell premium - hedge (buy) premium must be inside this range (0 = no limit)

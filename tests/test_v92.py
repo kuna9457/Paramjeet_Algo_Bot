@@ -122,12 +122,18 @@ def test_no_plus_70_exit_and_target_at_1_25r():
     assert ex[0].reason == "TARGET" and ex[0].price == 26012.5
 
 
-def test_break_even_at_0_55r_from_next_bar_then_cost_to_cost_exit():
+def test_break_even_moves_on_the_tp1_candle_then_cost_to_cost_exit():
     e = eng(); open_trade(e)
-    ev = step(e, 1, 25920, 25950, 25915, 25940)            # touches 25949.5
-    assert [x.kind for x in ev] == ["TP1"] and e.slPrice == 25810.0
+    ev = step(e, 1, 25920, 25950, 25915, 25940)            # touches 25949.5 -> stop to entry on the same candle
+    assert [x.kind for x in ev] == ["TP1", "SL_MOVE"] and e.slPrice == 25900.0
     ev = step(e, 1, 25940, 25945, 25920, 25930, held=2)
-    assert any(x.kind == "SL_MOVE" and x.sl == 25900.0 for x in ev)
+    assert not any(x.kind == "SL_MOVE" for x in ev)
+
+
+def test_tp1_candle_itself_is_still_checked_against_the_old_stop():
+    e = eng(); open_trade(e)
+    ev = step(e, 1, 25920, 25950, 25895, 25940)            # TP1 and a dip below entry in one candle: no BE exit
+    assert not any(x.kind == "EXIT" for x in ev) and e.slPrice == 25900.0
     ex = [x for x in step(e, 1, 25910, 25912, 25895, 25898, held=3) if x.kind == "EXIT"]
     assert ex[0].reason == "BE" and ex[0].price == 25900.0
 
