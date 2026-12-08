@@ -168,6 +168,9 @@ def add_missing_keys(saved_text: str, default_text: str) -> str:
 # Keys added after the first release. Older settings.yaml files (kept by the installer on update) get them
 # inserted with values that reproduce the previous behaviour exactly (v7.4 logic, debit pairs).
 NEW_KEYS = {
+    "bot": (
+        "  low_api_mode: true          # TESTING: fewer Upstox calls (candles only after a candle closes, one shared price request, SL/target check every 1.5 s, quiet back-off on rate limit). false = original behaviour",
+    ),
     "strategy": (
         '  strategy_version: "v7.4"     # v7.4 = original logic | v8.0 = Strict Per-Trigger Lock | v8.7 = HTML-backtest sync | v9.2 = Trial v9.2',
         "  strictTriggerLock: true      # v8.0 only: no new FVG/IDM/OB/CHoCH while that same trigger's trade is running",

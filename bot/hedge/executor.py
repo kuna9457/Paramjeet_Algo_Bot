@@ -378,7 +378,8 @@ class ComboExecutor:
         return combo
 
     # ------------------------------------------------------------------ live P&L (for rupee SL/target)
-    def combo_mtm(self, combo: dict, data_broker) -> Dict[str, float]:
+    def combo_mtm(self, combo: dict, data_broker, prices: Dict[str, float] = None) -> Dict[str, float]:
+        """prices: optional {instrument key: LTP} already fetched (low_api_mode) - used when it has both legs."""
         out = {}
         for name, leg in combo["legs"].items():
             if not leg.get("status", "").startswith("OPEN"):
@@ -386,7 +387,7 @@ class ComboExecutor:
             br = self.brokers.get(name)
             b, s = leg["buy"], leg["sell"]
             insts = [Instrument(b["key"], b["symbol"], None, None, ""), Instrument(s["key"], s["symbol"], None, None, "")]
-            px = br.ltp(insts)
+            px = prices if prices and b["key"] in prices and s["key"] in prices else br.ltp(insts)
             if b["key"] in px and s["key"] in px:
                 # a part already exited (e.g. one leg closed by hand) counts at its exit price
                 bx, sx = b.get("exit_qty", 0), s.get("exit_qty", 0)

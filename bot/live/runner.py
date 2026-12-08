@@ -98,6 +98,14 @@ class LiveBot:
         self.last_hb = 0.0
         self.started_at = now_ist().isoformat()
         self.recent = deque(maxlen=CHART_BARS)   # recent bars + levels for the dashboard live chart
+        # low_api_mode (testing): fewer Upstox calls. false = the original behaviour, unchanged
+        self.low_api = bool(settings.bot.get("low_api_mode", False))
+        self._px_cache: Dict[str, float] = {}
+        self._px_at = 0.0
+        self._last_cfetch = 0.0
+        self._backoff_level = 0
+        self._rl_alerted = False
+        self._last_rl = 0.0
 
     # ------------------------------------------------------------------ setup
     def connect(self):
@@ -316,7 +324,7 @@ class LiveBot:
         """Compare stored combos with the broker account (manual exits, late order results). Live mode only."""
         if self.mode != "live" or self.executor is None:
             return
-        if not force and time.time() - getattr(self, "_last_sync", 0) < 10:
+        if not force and time.time() - getattr(self, "_last_sync", 0) < (20 if self.low_api else 10):
             return
         self._last_sync = time.time()
         if getattr(self, "_sync", None) is None:
@@ -328,9 +336,24 @@ class LiveBot:
             log.exception("broker sync failed")
 
     # ------------------------------------------------------------------ candle processing
+    def _bar_due(self, n: datetime) -> bool:
+        """low_api_mode: is there a closed chart candle not processed yet? (else no candle request is made)"""
+        start, end = bucket_bounds(n - timedelta(seconds=1), self.tf)
+        due = end if end <= n else start                  # end of the newest candle that has closed
+        if due <= session_open_dt(n):
+            return False                                  # no candle closed yet today
+        if self.last_bar_time is not None and bucket_bounds(self.last_bar_time, self.tf)[1] >= due:
+            return False                                  # already processed
+        if time.time() - self._last_cfetch < 2:
+            return False                                  # retry every 2 s until the broker publishes it
+        self._last_cfetch = time.time()
+        return True
+
     def process_new_bars(self):
         n = now_ist()
         delay = float(self.S.bot.get("candle_close_delay_sec", 3))
+        if self.low_api and not self._bar_due(n):
+            return
         try:
             m1 = self.data.candles_1m_today(self.signal_inst)
         except BrokerError as e:
@@ -374,6 +397,35 @@ class LiveBot:
                 self._remember(b)
         self.save_chart()
 
+    # ------------------------------------------------------------------ shared prices (low_api_mode)
+    def _prices(self, max_age: float) -> Dict[str, float]:
+        """NIFTY + every open leg in ONE request, reused by the SL/target check, rupee SL and the heartbeat."""
+        if time.time() - self._px_at < max_age and self._px_cache:
+            return self._px_cache
+        from ..brokers.base import Instrument
+        insts, seen = [self.signal_inst], {self.signal_inst.key}
+        for c in self.open_combos():
+            for leg in (c.get("legs") or {}).values():
+                for side in ("buy", "sell"):
+                    d = leg.get(side) or {}
+                    if d.get("key") and d["key"] not in seen:
+                        seen.add(d["key"])
+                        insts.append(Instrument(d["key"], d.get("symbol", ""), None, None, ""))
+        self._px_cache = self.data.ltp(insts)
+        self._px_at = time.time()
+        if self._px_cache.get(self.signal_inst.key):
+            self.last_ltp, self.last_ltp_at = self._px_cache[self.signal_inst.key], now_ist()
+        return self._px_cache
+
+    def _nifty_ltp(self):
+        if self.low_api:
+            return self._prices(self._poll() - 0.05).get(self.signal_inst.key)
+        return self.data.ltp([self.signal_inst]).get(self.signal_inst.key)
+
+    def _poll(self) -> float:
+        poll = float(self.S.bot.get("ltp_poll_sec", 1.0))
+        return max(poll, 1.5) if self.low_api else poll   # step 3: SL/target check every 1.5 s at most
+
     # ------------------------------------------------------------------ monitoring
     def monitor(self):
         combos = self.open_combos()
@@ -397,7 +449,7 @@ class LiveBot:
             combos = self.open_combos()
         # tick SL / target on Nifty level
         if self.S.bot.get("exit_monitoring", "tick") == "tick" and combos and self.engine.activeTradeDir != 0:
-            ltp = self.data.ltp([self.signal_inst]).get(self.signal_inst.key)
+            ltp = self._nifty_ltp()
             e = self.engine
             if ltp:
                 for c in combos:
@@ -415,7 +467,7 @@ class LiveBot:
         if (sl_rs or tg_rs) and time.time() - self.last_rs_check > 5:
             self.last_rs_check = time.time()
             for c in self.open_combos():
-                mtm = self.executor.combo_mtm(c, self.data)
+                mtm = self.executor.combo_mtm(c, self.data, self._prices(self._poll()) if self.low_api else None)
                 if not mtm:
                     continue
                 worst = min(mtm.values())
@@ -464,7 +516,7 @@ class LiveBot:
         self.heartbeat(force=True)
         if not self.daily_prepare():
             return self._stopped("stopped while waiting for login")
-        poll = float(self.S.bot.get("ltp_poll_sec", 1.0))
+        poll = self._poll()
         while self.running:
             try:
                 n = now_ist()
@@ -492,11 +544,27 @@ class LiveBot:
                     self.send_summary()
                     self.summary_sent_day = n.date()
                 time.sleep(poll if market else 5)
+                if self.low_api and self._backoff_level and time.time() - self._last_rl > 120:
+                    self._backoff_level, self._rl_alerted = 0, False     # quiet for 2 min: back to normal
+                    self.notify.send("✅ Upstox rate limit cleared - normal checking resumed")
             except KeyboardInterrupt:
                 log.info("Stopped by user")
                 self._stopped("stopped by user (Ctrl+C)")
                 break
             except Exception as e:  # noqa – keep the bot alive
+                if self.low_api and "rate limited" in str(e).lower():
+                    # step 4: back off quietly (5, 10, 20, 30 s) and alert once, not on every loop
+                    self._last_rl = time.time()
+                    wait = min(5 * 2 ** self._backoff_level, 30)
+                    self._backoff_level += 1
+                    self.data_err = f"Upstox rate limit - slowing down ({wait}s)"
+                    log.warning("Upstox rate limited - backing off %ss", wait)
+                    if not self._rl_alerted:
+                        self._rl_alerted = True
+                        self.notify.send(f"⚠ Upstox rate limit reached - bot slows down for a while and keeps "
+                                         f"running (SL/target checks continue after {wait}s)")
+                    time.sleep(wait)
+                    continue
                 log.exception("loop error")
                 self.notify.send(f"⚠ Bot error: {e}")
                 time.sleep(5)
@@ -533,12 +601,14 @@ class LiveBot:
             mtm = {}
             if self.data is not None and self.signal_inst is not None and self.state == "RUNNING":
                 try:
-                    px = self.data.ltp([self.signal_inst]).get(self.signal_inst.key)
+                    prices = self._prices(5.0) if self.low_api else None
+                    px = prices.get(self.signal_inst.key) if prices is not None else \
+                        self.data.ltp([self.signal_inst]).get(self.signal_inst.key)
                     if px:
                         self.last_ltp, self.last_ltp_at = px, now_ist()
                         self.data_err = ""
                     for c in self.open_combos():
-                        mtm[c["id"]] = self.executor.combo_mtm(c, self.data)
+                        mtm[c["id"]] = self.executor.combo_mtm(c, self.data, prices)
                 except Exception as e:  # noqa
                     self.data_err = f"ltp failed: {e}"
                     log.debug("heartbeat ltp failed: %s", e)
