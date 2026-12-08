@@ -287,7 +287,13 @@ class StrategyBot:
     def run(self):
         self.stop_file.unlink(missing_ok=True)
         self.heartbeat(force=True)
-        if not self.prepare():
+        try:
+            ok = self.prepare()
+        except Exception as e:  # noqa - a start-up failure must reach the log and Telegram, not only stderr
+            self.log.exception("start-up failed")
+            self.notify(f"❌ {LABELS[self.key]} could not start: {e}")
+            return self._stopped(f"start-up failed: {e}")
+        if not ok:
             return self._stopped("stopped while waiting for login")
         while self.running:
             try:
@@ -488,7 +494,14 @@ class SixMBot(StrategyBot):
             sell = round(spot / step) * step + sgn * int(X.get("strike_otm_points", 0) or 0)
         buy = sell + sgn * int(X.get("hedge_otm_points", 1000) or 1000)
         return {"expiry": exp.isoformat(), "opt_type": ot, "sell_strike": float(sell), "buy_strike": float(buy),
-                "spot": spot, "picked_at": now_ist().isoformat()}
+                "spot": spot, "picked_at": now_ist().isoformat(), "rule": self.contract_rule()}
+
+    def contract_rule(self) -> str:
+        """The settings a contract was picked with; a saved pick made under other settings is not reused."""
+        X = self.S.sixm
+        return "|".join(str(X.get(k, "")) for k in ("option_type", "strike_mode", "itm_step", "strike_step",
+                                                    "strike_otm_points", "hedge_otm_points", "expiry_mode",
+                                                    "expiry_date", "min_days_to_expiry"))
 
     def contract(self) -> dict:
         """Keep the charted contract while a combo is open; otherwise (re)pick it each morning when enabled."""
@@ -496,7 +509,7 @@ class SixMBot(StrategyBot):
         if saved and (self.my_open() or not self.S.sixm.get("reselect_daily", True)):
             return saved
         if saved and str(saved.get("picked_at", ""))[:10] == now_ist().date().isoformat() and \
-                saved.get("opt_type") == self.S.sixm.get("option_type", "PE"):
+                saved.get("rule") == self.contract_rule():
             return saved
         c = self.pick_contract()
         self.storage.upsert("config", {"id": "sixm_contract"}, {"id": "sixm_contract", "contract": c})
