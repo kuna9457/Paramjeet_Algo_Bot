@@ -21,6 +21,11 @@ SETTLE_SEC = 30            # broker position lists may lag behind a fresh fill
 NO_ORDER_CHECKS = 12
 
 
+def strategy_of(c: dict) -> str:
+    """Which strategy opened a combo. Combos from before multi-strategy support belong to Nexus."""
+    return c.get("strategy") or "nexus"
+
+
 def remaining(side_leg: dict) -> int:
     return int(side_leg.get("qty", 0) or 0) - int(side_leg.get("exit_qty", 0) or 0)
 
@@ -80,9 +85,13 @@ def known_order_ids(combos: List[dict]) -> set:
 
 
 class BrokerSync:
-    def __init__(self, executor, storage, notifier):
+    def __init__(self, executor, storage, notifier, owner: str = "nexus"):
         self.ex, self.storage, self.notify = executor, storage, notifier
+        self.owner = owner          # strategy whose combos this process manages (each strategy runs its own process)
         self.miss: Dict[tuple, int] = {}
+
+    def mine(self, c: dict) -> bool:
+        return strategy_of(c) == self.owner
 
     def run(self, force: bool = False) -> None:
         all_c = self.storage.find("combos")
@@ -90,7 +99,7 @@ class BrokerSync:
         manual = {i for c in all_c for i in c.get("manual_orders") or []}
         snap = {}
         for name, br in self.ex.brokers.items():
-            self._resolve_pending(name, br, combos)
+            self._resolve_pending(name, br, [c for c in combos if self.mine(c)])
             known = known_order_ids(all_c)
             try:
                 pos = br.net_positions()
@@ -132,6 +141,8 @@ class BrokerSync:
                 continue                                            # bot itself long and short here: cannot attribute
             if any(is_fresh(x[1]) for x in items):
                 continue
+            if any(not self.mine(x[1]) for x in items):
+                continue                                            # another strategy's leg (or shared key): not ours
             sign = 1 if items[0][0] > 0 else -1
             want = sum(abs(q) for q, *_ in items)
             missing = want - min(max(net.get(key, 0) * sign, 0), want)

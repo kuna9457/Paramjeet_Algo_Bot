@@ -85,3 +85,37 @@ EXPIRY_AUTO = {"min_days": "First expiry with at least N days left (client sheet
                "next_weekly": "The expiry after the nearest (auto)",
                "current_monthly": "Current monthly expiry (auto)",
                "next_monthly": "Next monthly expiry (auto)"}
+
+# ---------------------------------------------------------------- extra strategies (own settings sections)
+STRATEGY_LABELS = {"nexus": "Nexus SMC v9.2", "v5": "Nifty Direction V5", "sixm": "Six-Monthly 150M Sell"}
+SECTION_TITLES.update({"v5": "Strategy 2: Direction V5", "sixm": "Strategy 3: Six-Monthly 150M"})
+CHOICES.update({
+    "v5.timeframe": [15, 30, 60],
+    "v5.sl_type": ["Fixed Points (~55 pts)", "Entry Candle Low/High", "Below 20 EMA / Swing Low"],
+    "sixm.option_type": ["PE", "CE"],
+    "sixm.expiry_mode": ["six_monthly", "current_monthly", "next_monthly", "fixed_date"],
+})
+V5_TITLES = {
+    "timeframe": "Analysis Timeframe (minutes)", "allow_0915": "Allow 09:15 AM Opening Candle Entry",
+    "use_gap_filter": "Enable 10/30 EMA Gap Spread Filter", "fast_ema_len": "Fast Trend EMA Length",
+    "slow_ema_len": "Slow Trend EMA Length", "min_ema_gap": "Min 10/30 EMA Gap (Points)",
+    "conf_bars": "Mode 3 Breakout Window (Bars)", "allow_sl_reentry": "Allow Re-entry After Stop Loss",
+    "allow_tp_reentry": "Allow Re-entry After Target / Profit Exit", "sl_type": "Stop Loss Placement",
+    "tgt_points": "Target 1 Points (option points; index = / 0.55)", "sl_points": "Hard SL Max Points (option points; index = / 0.55)",
+    "use_ema9_exit": "Exit Remaining 50% on 9 EMA Close", "enable_comp": "Auto Double Lots when Capital Doubles",
+    "user_capital": "Current Account Capital (₹)", "base_lots": "Base Starting Lots (₹5L = 4 Lots)",
+    "buy_hedge_prem": "BUY Hedge Target Premium (₹)", "rollover_mid": "Trade Next Month Expiry after the Cutoff Day",
+    "rollover_cutoff_day": "Rollover Cutoff Day",
+}
+SIXM_TITLES = {
+    "timeframe": "Chart Timeframe (minutes)", "ema_len": "Option EMA Length", "rsi_len": "Option RSI Length (Wilder)",
+    "rsi_sma_len": "RSI SMA Length", "atr_len": "Option ATR Length (Wilder)", "rsi_min": "RSI Min (>)",
+    "rsi_max": "RSI Max (<)", "lots": "Lots Sold (half booked at TP1)", "atr_sl_mult": "Initial SL = Entry + ATR x",
+    "tp1_pct": "TP1 Target % (first half)", "option_type": "Option Type Charted & Sold",
+    "expiry_mode": "Expiry", "expiry_date": "Exact Expiry Date (fixed_date only)",
+    "min_days_to_expiry": "Min Days to Expiry", "strike_step": "Strike Rounding (ATM)",
+    "strike_otm_points": "Sold Strike: Points OTM (0 = ATM)", "hedge_otm_points": "Hedge: Points Further OTM than Sold",
+    "reselect_daily": "Pick the Contract Again Each Morning (when flat)", "warmup_days": "History Days for Indicators",
+    "poll_sec": "Option Price Check Interval (sec)", "late_entry_on_bar_close": "Enter at Candle Close if a Touch Was Missed",
+}
+SECTION_LABELS = {"v5": V5_TITLES, "sixm": SIXM_TITLES}

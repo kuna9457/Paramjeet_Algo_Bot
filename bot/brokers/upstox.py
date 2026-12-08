@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 import logging
+import os
 import time
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
@@ -81,10 +82,39 @@ class UpstoxBroker(Broker):
                 f"&redirect_uri={quote(redirect_uri, safe='')}")
 
     # ------------------------------------------------------------------ instruments
-    def load_instruments(self) -> None:
+    @staticmethod
+    def _cache_file():
+        from ..config import ROOT
+        return ROOT / "data_cache" / f"upstox_nifty_{now_ist().date().isoformat()}.json"
+
+    def _nifty_rows(self) -> list:
+        """NIFTY F&O rows of today's instrument master. Saved once a day so several bot processes (one per strategy)
+        do not each download and parse the whole exchange file (memory spike on a small server)."""
+        f = self._cache_file()
+        try:
+            if f.exists():
+                return json.loads(f.read_text(encoding="utf-8"))
+        except Exception:  # noqa - a broken cache is simply rebuilt
+            pass
         r = requests.get(INSTRUMENTS_URL, timeout=60)
         r.raise_for_status()
-        rows = json.load(gzip.GzipFile(fileobj=io.BytesIO(r.content)))
+        rows = [x for x in json.load(gzip.GzipFile(fileobj=io.BytesIO(r.content)))
+                if x.get("segment") == "NSE_FO"
+                and (x.get("underlying_symbol") or x.get("asset_symbol") or x.get("name")) == "NIFTY"]
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            for old in f.parent.glob("upstox_nifty_*.json"):
+                if old != f:
+                    old.unlink(missing_ok=True)
+            tmp = f.with_name(f"{f.stem}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(rows), encoding="utf-8")
+            tmp.replace(f)
+        except Exception as e:  # noqa
+            log.warning("instrument cache not saved: %s", e)
+        return rows
+
+    def load_instruments(self) -> None:
+        rows = self._nifty_rows()
         self.options.clear()
         self.futures.clear()
         exp = set()

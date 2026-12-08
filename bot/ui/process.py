@@ -16,6 +16,17 @@ CONSOLE_LOG = ROOT / "logs" / "bot_console.log"
 STOP_FILE = ROOT / "STOP"
 KILL_FILE = ROOT / "KILL"
 STOP_GRACE_SEC = 45   # after this a bot that ignores the stop request is force-killed
+STRATEGIES = ("nexus", "v5", "sixm")   # each runs as its own process; Nexus keeps the original file names
+
+
+def files(strategy: str = "nexus"):
+    """(pid file, console log, stop file) of one strategy process."""
+    if strategy not in STRATEGIES:
+        raise ValueError(f"unknown strategy {strategy}")
+    if strategy == "nexus":
+        return PID_FILE, CONSOLE_LOG, STOP_FILE
+    return (ROOT / "logs" / f"bot_process_{strategy}.json", ROOT / "logs" / f"bot_console_{strategy}.log",
+            ROOT / f"STOP_{strategy}")
 
 
 def _alive(pid: int) -> bool:
@@ -32,8 +43,9 @@ def _alive(pid: int) -> bool:
         return False
 
 
-def info() -> Optional[dict]:
+def info(strategy: str = "nexus") -> Optional[dict]:
     """Process record if the bot started from the dashboard is still alive."""
+    PID_FILE, _, STOP_FILE = files(strategy)
     if not PID_FILE.exists():
         return None
     try:
@@ -52,14 +64,15 @@ def info() -> Optional[dict]:
     return rec
 
 
-def start(mode: str) -> dict:
+def start(mode: str, strategy: str = "nexus") -> dict:
     if mode not in ("paper", "live"):
         raise ValueError("mode must be paper or live")
-    if info():
+    pid_file, console, stop_file = files(strategy)
+    if info(strategy):
         raise RuntimeError("bot is already running")
-    STOP_FILE.unlink(missing_ok=True)
+    stop_file.unlink(missing_ok=True)
     (ROOT / "logs").mkdir(exist_ok=True)
-    log = open(CONSOLE_LOG, "a", encoding="utf-8")
+    log = open(console, "a", encoding="utf-8")
     log.write(f"\n===== {now_ist():%Y-%m-%d %H:%M:%S} start --mode {mode} =====\n")
     log.flush()
     kw = {}
@@ -68,16 +81,19 @@ def start(mode: str) -> dict:
     else:
         kw["start_new_session"] = True
     env = dict(os.environ, NEXUS_FROM_DASHBOARD="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
-    p = subprocess.Popen([sys.executable, str(ROOT / "main.py"), "run", "--mode", mode], cwd=str(ROOT),
+    cmd = [sys.executable, str(ROOT / "main.py"), "run", "--mode", mode]
+    if strategy != "nexus":
+        cmd += ["--strategy", strategy]
+    p = subprocess.Popen(cmd, cwd=str(ROOT),
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, **kw)
-    rec = {"pid": p.pid, "mode": mode, "started_at": now_ist().isoformat()}
-    PID_FILE.write_text(json.dumps(rec), encoding="utf-8")
+    rec = {"pid": p.pid, "mode": mode, "started_at": now_ist().isoformat(), "strategy": strategy}
+    pid_file.write_text(json.dumps(rec), encoding="utf-8")
     return rec
 
 
-def request_stop() -> None:
+def request_stop(strategy: str = "nexus") -> None:
     """Graceful: the bot finishes its current step and exits; open combos stay open."""
-    STOP_FILE.write_text(now_ist().isoformat(), encoding="utf-8")
+    files(strategy)[2].write_text(now_ist().isoformat(), encoding="utf-8")
 
 
 def kill_switch(on: bool) -> None:
@@ -100,16 +116,21 @@ def _kill(pid: int) -> None:
             pass
 
 
-def force_stop(storage=None) -> bool:
+def status_id(strategy: str = "nexus") -> str:
+    return "bot" if strategy == "nexus" else f"bot_{strategy}"
+
+
+def force_stop(storage=None, strategy: str = "nexus") -> bool:
     """Kill the process, clear the stale files and mark the status STOPPED so Start works immediately."""
-    rec = info()
+    pid_file, _, stop_file = files(strategy)
+    rec = info(strategy)
     if rec:
         _kill(int(rec["pid"]))
-    PID_FILE.unlink(missing_ok=True)
-    STOP_FILE.unlink(missing_ok=True)
+    pid_file.unlink(missing_ok=True)
+    stop_file.unlink(missing_ok=True)
     if storage is not None:
         try:
-            storage.upsert("status", {"id": "bot"}, {"state": "STOPPED", "msg": "force stopped from dashboard",
+            storage.upsert("status", {"id": status_id(strategy)}, {"state": "STOPPED", "msg": "force stopped from dashboard",
                                                      "updated_at": now_ist().isoformat()})
         except Exception:  # noqa
             pass

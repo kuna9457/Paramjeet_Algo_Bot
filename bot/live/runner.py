@@ -22,7 +22,7 @@ from ..brokers.paper import PaperBroker
 from ..config import ROOT, Settings, env
 from ..data.candle import (bucket_bounds, closed_only, now_ist, resample, session_close_dt,
                            session_open_dt)
-from ..hedge.broker_sync import LIVE_COMBO, BrokerSync
+from ..hedge.broker_sync import LIVE_COMBO, BrokerSync, strategy_of
 from ..hedge.executor import ComboExecutor
 from ..hedge.expiry import expiry_for, save_expiry_list
 from ..hedge.scanner import find_pair, range_text, strike_window
@@ -166,11 +166,12 @@ class LiveBot:
 
     # ------------------------------------------------------------------ helpers
     def open_combos(self) -> List[dict]:
-        return [c for c in self.storage.find("combos") if c.get("status") in LIVE_COMBO]
+        return [c for c in self.storage.find("combos") if c.get("status") in LIVE_COMBO and strategy_of(c) == "nexus"]
 
     def today_combos(self) -> List[dict]:
         day = now_ist().date().isoformat()
-        return [c for c in self.storage.find("combos") if str(c.get("opened_at", "")).startswith(day)]
+        return [c for c in self.storage.find("combos") if str(c.get("opened_at", "")).startswith(day)
+                and strategy_of(c) == "nexus"]
 
     def _open_lines(self, head: str) -> str:
         oc = self.open_combos()
@@ -449,7 +450,8 @@ class LiveBot:
 
     def send_summary(self):
         day = now_ist().date().isoformat()
-        combos = [c for c in self.storage.find("combos") if active_between(c, day, day)]   # incl. overnight
+        combos = [c for c in self.storage.find("combos") if active_between(c, day, day)   # incl. overnight
+                  and strategy_of(c) == "nexus"]
         pnl = sum(sum((c.get("pnl") or {}).values()) for c in combos if closed_on(c, day))
         self.notify.send(f"📊 Day summary {now_ist().date()}: combos {len(combos)}, realized P&L ₹{pnl:,.0f}\n"
                          f"Strategy stats: {self.engine.stats()}\nOpen position: {self.engine.position()}"

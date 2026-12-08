@@ -121,6 +121,8 @@ class Settings:
     storage: Section
     strategy: StrategySettings
     raw: dict = field(default_factory=dict)
+    v5: Section = field(default_factory=lambda: Section({}))      # strategy 2: Nifty Direction V5
+    sixm: Section = field(default_factory=lambda: Section({}))    # strategy 3: Six-Monthly 150M option sell
 
 
 def _build_strategy(d: dict, bot: dict) -> StrategySettings:
@@ -183,6 +185,63 @@ def _validate_hedge(h: dict) -> None:
         raise ValueError("hedge.min_days_to_expiry must be at least 2 (never trade 0 / 1 day to expiry)")
 
 
+V5_SL_TYPES = ("Fixed Points (~55 pts)", "Entry Candle Low/High", "Below 20 EMA / Swing Low")
+V5_TIMEFRAMES = (15, 30, 60)
+SIXM_EXPIRY_MODES = ("six_monthly", "current_monthly", "next_monthly", "fixed_date")
+
+
+def _validate_v5(v: dict) -> None:
+    if not v:
+        return
+    if v.get("sl_type", V5_SL_TYPES[0]) not in V5_SL_TYPES:
+        raise ValueError(f"v5.sl_type must be one of {V5_SL_TYPES}")
+    if int(v.get("timeframe", 30)) not in V5_TIMEFRAMES:
+        raise ValueError(f"v5.timeframe must be one of {V5_TIMEFRAMES}")
+    lots = int(v.get("base_lots", 4))
+    if lots < 2 or lots % 2:
+        raise ValueError("v5.base_lots must be an even number, at least 2 (half is booked at TP1)")
+    if not 1 <= int(v.get("conf_bars", 3)) <= 10:
+        raise ValueError("v5.conf_bars must be 1 - 10")
+    if not 1 <= int(v.get("rollover_cutoff_day", 8)) <= 25:
+        raise ValueError("v5.rollover_cutoff_day must be 1 - 25")
+    for k in ("fast_ema_len", "slow_ema_len"):
+        if int(v.get(k, 10)) < 2:
+            raise ValueError(f"v5.{k} must be at least 2")
+    for k in ("tgt_points", "sl_points", "user_capital"):
+        if float(v.get(k, 1)) <= 0:
+            raise ValueError(f"v5.{k} must be above 0")
+
+
+def _validate_sixm(v: dict) -> None:
+    if not v:
+        return
+    lots = int(v.get("lots", 2))
+    if lots < 2 or lots % 2:
+        raise ValueError("sixm.lots must be an even number, at least 2 (half is booked at TP1)")
+    if v.get("option_type", "PE") not in ("PE", "CE"):
+        raise ValueError("sixm.option_type must be PE or CE")
+    mode = v.get("expiry_mode", "six_monthly")
+    if mode not in SIXM_EXPIRY_MODES:
+        raise ValueError(f"sixm.expiry_mode must be one of {SIXM_EXPIRY_MODES}")
+    if mode == "fixed_date":
+        from datetime import date
+        try:
+            date.fromisoformat(str(v.get("expiry_date") or ""))
+        except ValueError:
+            raise ValueError("sixm.expiry_date must be YYYY-MM-DD when expiry_mode = fixed_date")
+    if int(v.get("timeframe", 150)) < 1:
+        raise ValueError("sixm.timeframe must be at least 1 minute")
+    if float(v.get("poll_sec", 5)) < 2:
+        raise ValueError("sixm.poll_sec must be at least 2 seconds (Upstox rate limits)")
+    step = int(v.get("strike_step", 100) or 0)
+    if step <= 0 or int(v.get("strike_otm_points", 0)) % 50 or int(v.get("hedge_otm_points", 1000)) % 50:
+        raise ValueError("sixm.strike_step must be > 0 and the OTM point settings multiples of 50")
+    if int(v.get("hedge_otm_points", 1000)) <= 0:
+        raise ValueError("sixm.hedge_otm_points must be above 0 (a hedge is always bought)")
+    if float(v.get("tp1_pct", 12)) <= 0 or float(v.get("atr_sl_mult", 4)) <= 0:
+        raise ValueError("sixm.tp1_pct and atr_sl_mult must be above 0")
+
+
 def load_settings(path: str | Path | None = None) -> Settings:
     load_dotenv(ROOT / ".env")
     p = Path(path) if path else DEFAULT_SETTINGS
@@ -190,7 +249,11 @@ def load_settings(path: str | Path | None = None) -> Settings:
         raw = yaml.safe_load(fh) or {}
     bot = raw.get("bot", {})
     _validate_hedge(raw.get("hedge", {}) or {})
+    _validate_v5(raw.get("v5") or {})
+    _validate_sixm(raw.get("sixm") or {})
     return Settings(
+        v5=Section(raw.get("v5") or {}),
+        sixm=Section(raw.get("sixm") or {}),
         bot=Section(bot),
         brokers=Section(raw.get("brokers", {})),
         hedge=Section(raw.get("hedge", {})),

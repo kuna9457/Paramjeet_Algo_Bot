@@ -1,0 +1,62 @@
+
+# =====================================================================================
+#  STRATEGY 2: NIFTY DIRECTION V5  (strategy/Nifty Direction V5.pine, index chart logic)
+#  Runs as its own bot (Start it from the Strategies page). Uses the brokers / order settings above.
+# =====================================================================================
+v5:
+  # === Timeframe & timing ===
+  timeframe: 30               # Analysis timeframe in minutes (Pine default 30)
+  allow_0915: true            # Allow an entry on the 09:15 opening candle
+  # === Trend & chop filter ===
+  use_gap_filter: true        # Filter 2: 10/30 EMA gap spread filter
+  fast_ema_len: 10            # Fast trend EMA length
+  slow_ema_len: 30            # Slow trend EMA length
+  min_ema_gap: 15.0           # Min 10/30 EMA gap (points)
+  conf_bars: 3                # Mode 3 breakout window (bars after a pullback setup, 1 - 10)
+  # === Risk & targets ===
+  allow_sl_reentry: true      # Allow re-entry after a stop-loss
+  allow_tp_reentry: true      # Allow re-entry after a target / profit exit
+  sl_type: "Fixed Points (~55 pts)" # Fixed Points (~55 pts) | Entry Candle Low/High | Below 20 EMA / Swing Low
+  tgt_points: 50.0            # TP1 in option points (index move = points / 0.55); half the lots are booked
+  sl_points: 40.0             # Hard SL in option points (index move = points / 0.55)
+  use_ema9_exit: true         # Exit the remaining half on a close across the 9 EMA
+  # === Lots (compounding) ===
+  enable_comp: true           # Double the lots each time capital doubles (from 5 lakh)
+  user_capital: 500000.0      # Current account capital (Rs)
+  base_lots: 4                # Lots at 5 lakh capital (even number; half is booked at TP1)
+  # === Strikes & expiry (Pine HUD rule) ===
+  buy_hedge_prem: 50.0        # BUY hedge target premium -> hedge distance = max(250, 750 - 8 x premium) points
+  rollover_mid: true          # Trade next month's expiry after the cutoff day
+  rollover_cutoff_day: 8      # Day of month after which the next monthly expiry is used
+
+# =====================================================================================
+#  STRATEGY 3: NIFTY SIX-MONTHLY 150M OPTION SELL  (strategy/Nifty_SixMonthly_150M_Sell.pine)
+#  Sells one option (chart = that option's own 150-minute candles) + a far OTM hedge. Own bot.
+# =====================================================================================
+sixm:
+  # === Indicators (150-min option chart) ===
+  timeframe: 150              # Chart timeframe in minutes (Pine chart 150)
+  ema_len: 50                 # Option EMA length
+  rsi_len: 14                 # Option RSI length (Wilder)
+  rsi_sma_len: 20             # RSI SMA length
+  atr_len: 14                 # Option ATR length (Wilder)
+  # === Entry filters ===
+  rsi_min: 18.0               # RSI must be above this
+  rsi_max: 90.0               # RSI must be below this
+  # === Risk & position ===
+  lots: 2                     # Lots sold (even number); half is booked at TP1 (Pine: 2 lots)
+  atr_sl_mult: 4.0            # Initial SL = entry + ATR x this
+  tp1_pct: 12.0               # TP1 target % below the entry (first half)
+  # === Contract ===
+  option_type: PE             # PE | CE - which option is charted and sold
+  expiry_mode: six_monthly    # six_monthly (nearest June / December monthly) | current_monthly | next_monthly | fixed_date
+  expiry_date: ""             # YYYY-MM-DD, only for expiry_mode = fixed_date
+  min_days_to_expiry: 30      # six_monthly / monthly: skip expiries with fewer days left
+  strike_step: 100            # strike rounding for ATM
+  strike_otm_points: 0        # sold strike = ATM (0) or this many points OTM (PE below / CE above)
+  hedge_otm_points: 1000      # hedge = same type, this many points further OTM than the sold strike
+  reselect_daily: true        # pick the contract again each morning when no position is open
+  # === Bot ===
+  warmup_days: 150            # days of history used to rebuild the indicators at start
+  poll_sec: 10                # option price check interval in seconds (entry stop / TP1 / SL) while an order is working; lower = more Upstox calls
+  late_entry_on_bar_close: true # if the price touched the entry stop between price checks, enter at the bar close

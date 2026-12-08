@@ -18,8 +18,8 @@ def api(tmp_path, monkeypatch):
     data.clear_cache()
     auth._fails.clear()
     started = []
-    monkeypatch.setattr(process, "start", lambda m: started.append(m) or {"pid": 1})
-    monkeypatch.setattr(process, "info", lambda: None)
+    monkeypatch.setattr(process, "start", lambda m, k="nexus": started.append(m) or {"pid": 1})
+    monkeypatch.setattr(process, "info", lambda k="nexus": None)
     monkeypatch.setattr(process, "KILL_FILE", tmp_path / "KILL")
     monkeypatch.setattr(process, "STOP_FILE", tmp_path / "STOP")
     cfg = tmp_path / "settings.yaml"

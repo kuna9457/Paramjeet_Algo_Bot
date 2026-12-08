@@ -108,6 +108,7 @@ class ComboExecutor:
             "id": now_ist().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4],
             "status": "OPENING", "direction": d, "side": "BUY" if d == 1 else "SELL",
             "mode": signal.get("mode", ""), "tid": signal.get("tid"), "tp1_hit": False,
+            "strategy": signal.get("strategy") or "nexus",
             "trigger": signal.get("trigger"), "signal_time": signal.get("time"),
             "nifty_entry": signal.get("price"), "sl": signal.get("sl"), "target": signal.get("target"),
             "tp1": signal.get("tp1"), "rr": signal.get("rr"), "expiry": expiry.isoformat(),
@@ -116,6 +117,7 @@ class ComboExecutor:
             "scan_diff": pair.diff, "scan_net": pair.net,
             "candidates": pair.candidates, "ref_price": pair.ref_price, "legs": {},
             "opened_at": now_ist().isoformat(),
+            **({"lots": int(signal["lots"])} if signal.get("lots") else {}),
         }
 
     def _open_on_broker(self, name: str, broker, combo: dict, expiry) -> dict:
@@ -126,7 +128,7 @@ class ComboExecutor:
         if not buy_inst or not sell_inst:
             leg["msg"] = "instrument not found on broker"
             return leg
-        lots = int((self.cfg.get("lots") or {}).get(name.replace("paper-", ""), 1))
+        lots = int(combo.get("lots") or (self.cfg.get("lots") or {}).get(name.replace("paper-", ""), 1))
         qty = lots * buy_inst.lot_size
         leg["buy"] = {"symbol": buy_inst.symbol, "key": buy_inst.key, "lot_size": buy_inst.lot_size}
         leg["sell"] = {"symbol": sell_inst.symbol, "key": sell_inst.key, "lot_size": sell_inst.lot_size}
@@ -347,6 +349,31 @@ class ComboExecutor:
         combo["exit_reason"] = reason
         combo["closed_at"] = now_ist().isoformat()
         combo["pnl"] = {n: l.get("pnl", 0) for n, l in combo["legs"].items()}
+        self.storage.upsert("combos", {"id": combo["id"]}, combo)
+        return combo
+
+    # ------------------------------------------------------------------ partial exit (TP1 of Direction V5 / Six-Monthly)
+    def reduce_short(self, combo: dict, lots: int, reason: str) -> dict:
+        """Buy back `lots` of the SOLD leg on every broker; the hedge stays. Booked like a part exit."""
+        for name, leg in combo["legs"].items():
+            br = self.brokers.get(name)
+            if br is None or leg.get("status") not in ("OPEN", "OPEN_PARTIAL") or leg.get("pending"):
+                continue
+            s = leg["sell"]
+            qty = min(int(lots) * int(s.get("lot_size", 1) or 1), remaining(s))
+            if qty <= 0:
+                continue
+            try:
+                f = self._fill(br, Instrument(s["key"], s["symbol"], None, None, "", s.get("lot_size", 1)), "BUY", qty,
+                               exiting=True)
+            except Exception as e:  # noqa
+                log.exception("%s partial exit failed", name)
+                leg["msg"] = (leg.get("msg") or "") + f" partial exit error: {e};"
+                continue
+            book_exit(s, f.filled, f.avg, f.order_ids)
+            self._add_pending(leg, "sell", "exit", f)
+            leg["msg"] = (leg.get("msg") or "") + f" {reason}: bought back {f.filled}/{qty} sold qty;"
+        combo.setdefault("partials", []).append({"at": now_ist().isoformat(), "lots": int(lots), "reason": reason})
         self.storage.upsert("combos", {"id": combo["id"]}, combo)
         return combo
 

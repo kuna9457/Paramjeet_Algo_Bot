@@ -51,7 +51,7 @@ def scan(text: str) -> Tuple[Dict[Path_, str], Dict[Path_, str]]:
         path = tuple(k for _, k in stack) + (m.group("key"),)
         if m.group("cmt"):
             comments[path] = m.group("cmt").strip().lstrip("#").strip()
-        if path[0] == "strategy" and len(path) == 2:
+        if path[0] in GROUPED and len(path) == 2:
             groups[path] = group
         if m.group("val").strip() == "":
             stack.append((ind, m.group("key")))
@@ -84,12 +84,38 @@ def update_text(text: str, updates: Dict[Path_, Any]) -> str:
     return "".join(out)
 
 
+GROUPED = ("strategy", "v5", "sixm")       # sections whose keys are shown under "# === group ===" headings
+STRATEGY_SECTIONS = DEFAULT_SETTINGS.with_name("strategy_sections.yaml")
+
+
+def add_missing_sections(saved_text: str, default_text: str) -> str:
+    """Append whole top-level sections (e.g. v5 / sixm added with the new strategies) that the saved copy lacks."""
+    saved = yaml.safe_load(saved_text) or {}
+    blocks, cur, out = {}, None, saved_text
+    for ln in default_text.splitlines():
+        m = LINE.match(ln)
+        if m and not ln.lstrip().startswith("#") and not m.group("ind"):
+            cur = m.group("key")
+            blocks[cur] = [ln]
+        elif cur and (ln.startswith((" ", "\t")) or not ln.strip()):
+            blocks[cur].append(ln)
+        else:
+            cur = None
+    nl = "\r\n" if "\r\n" in saved_text else "\n"
+    for key, lines in blocks.items():
+        if key not in saved:
+            out = out.rstrip("\r\n") + nl + nl + nl.join(lines).rstrip() + nl
+    return out
+
+
 def add_missing_keys(saved_text: str, default_text: str) -> str:
     """Insert keys that exist in the repo's default YAML but not in an older saved copy (e.g. settings
     restored from MongoDB before a feature was added). Saved values are never changed. Top-level
     sections with one nesting level only, which is how settings.yaml is laid out."""
     saved = flatten(yaml.safe_load(saved_text) or {})
     dflt = flatten(yaml.safe_load(default_text) or {})
+    saved_text = add_missing_sections(saved_text, default_text)
+    saved = flatten(yaml.safe_load(saved_text) or {})
     missing = [p for p in dflt if p not in saved and len(p) == 2]
     if not missing:
         return saved_text
@@ -193,8 +219,10 @@ def ensure_new_keys(path: Path = DEFAULT_SETTINGS) -> bool:
     path = Path(path)
     text = path.read_text(encoding="utf-8")
     default = "".join(f"{sec}:" + NL + NL.join(lines) + NL for sec, lines in NEW_KEYS.items())
+    if STRATEGY_SECTIONS.exists():          # new strategy sections (v5 / sixm) for settings saved before they existed
+        text = add_missing_sections(text, STRATEGY_SECTIONS.read_text(encoding="utf-8"))
     merged = drop_legacy_keys(add_missing_keys(text, default))
-    if merged == text:
+    if merged == path.read_text(encoding="utf-8"):
         return False
     path.write_text(merged, encoding="utf-8")
     load_settings(path)  # validate

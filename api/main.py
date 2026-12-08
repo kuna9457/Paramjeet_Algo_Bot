@@ -129,7 +129,8 @@ IMPORTANT = ("ALERT", "WARNING", "ERROR", "Traceback", "ombo", "ENTRY", "EXIT", 
 
 @app.get("/api/logs", dependencies=USER)
 def logs(file: str = "bot", lines: int = 200, important: bool = False, q: str = ""):
-    path = process.CONSOLE_LOG if file == "console" else ROOT / "logs" / "bot.log"
+    path = {"console": process.CONSOLE_LOG, "v5": ROOT / "logs" / "bot_v5.log",
+            "sixm": ROOT / "logs" / "bot_sixm.log"}.get(file, ROOT / "logs" / "bot.log")
     lines = max(1, min(lines, 3000))
     ls = process.tail(path, 5000 if important or q else lines).splitlines()
     if important:
@@ -143,22 +144,30 @@ def logs(file: str = "bot", lines: int = 200, important: bool = False, q: str = 
 class Start(BaseModel):
     mode: str
     confirm: str = ""
+    strategy: str = "nexus"
+
+
+def _strategy(name: str) -> str:
+    if name not in process.STRATEGIES:
+        raise HTTPException(404, "Unknown strategy")
+    return name
 
 
 @app.post("/api/bot/start", dependencies=ADMIN)
 def bot_start(b: Start):
+    k = _strategy(b.strategy)
     if b.mode == "live" and b.confirm != "LIVE":
         raise HTTPException(400, "Type LIVE to start live trading")
     if process.KILL_FILE.exists():
         raise HTTPException(409, "Clear the kill switch first")
-    st = data.bot_state()
+    st = data.bot_state(k)
     if st["running"]:
         raise HTTPException(409, "The bot is already running")
-    rec = process.info()
+    rec = process.info(k)
     if rec and st.get("last_state") in ("STOPPED", "KILLED") and st.get("pid") == rec.get("pid"):
-        process.force_stop(data.storage())
+        process.force_stop(data.storage(), k)
     try:
-        rec = process.start(b.mode)
+        rec = process.start(b.mode, k)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
     data.clear_cache()
@@ -166,13 +175,39 @@ def bot_start(b: Start):
 
 
 @app.post("/api/bot/stop", dependencies=ADMIN)
-def bot_stop(force: bool = False):
+def bot_stop(force: bool = False, strategy: str = "nexus"):
+    k = _strategy(strategy)
     if force:
-        process.force_stop(data.storage())
+        process.force_stop(data.storage(), k)
     else:
-        process.request_stop()
+        process.request_stop(k)
     data.clear_cache()
     return {"ok": True}
+
+
+@app.get("/api/strategies", dependencies=USER)
+def strategies():
+    """The three strategy bots side by side: status, open combos, today's P&L, recent strategy events."""
+    from bot.hedge.broker_sync import strategy_of
+    t = data.today()
+    combos = data.coll("combos")
+    evs = data.coll("strategy_events")
+    out = []
+    for k in process.STRATEGIES:
+        b = data.bot_state(k)
+        mine = [c for c in combos if strategy_of(c) == k]
+        opened = [c for c in mine if c.get("status") in signal_view.OPEN_STATUSES]
+        closed = [c for c in mine if signal_view.closed_on(c, t)]
+        mtm = (b.get("mtm") or {}) if b["running"] else {}
+        recent = sorted((e for e in evs if e.get("strategy") == k and e.get("kind") != "ORDER"),
+                        key=lambda e: str(e.get("logged_at")), reverse=True)[:25]
+        out.append({"key": k, "label": schema.STRATEGY_LABELS[k], "bot": b, "open": opened,
+                    "today": {"realized": sum(map(data.total, closed)), "closed": len(closed),
+                              "open_pnl": sum(sum(v.values()) for v in mtm.values())},
+                    "trades": sorted(({**c, "total": data.total(c) if c.get("pnl") else None} for c in mine),
+                                     key=lambda c: str(c.get("opened_at")), reverse=True)[:20],
+                    "events": recent})
+    return {"strategies": out, "market_open": data.market_open(), "kill": process.KILL_FILE.exists()}
 
 
 class Kill(BaseModel):
@@ -197,6 +232,11 @@ def _push():
 @app.get("/api/settings", dependencies=USER)
 def settings():
     from bot.hedge.expiry import expiry_options, load_expiry_list
+    try:                                            # adds the v5 / sixm sections to settings saved before they existed
+        if settings_io.ensure_new_keys():
+            _push()
+    except Exception:  # noqa
+        pass
     raw, text = settings_io.read_raw()
     comments, groups = settings_io.scan(text)
     out = []
@@ -204,7 +244,8 @@ def settings():
         key = ".".join(p)
         if p[0] not in schema.SECTION_TITLES:
             continue
-        titles = schema.PINE_TITLES if p[0] == "strategy" else schema.HEDGE_TITLES if p[0] == "hedge" else {}
+        titles = (schema.PINE_TITLES if p[0] == "strategy" else schema.HEDGE_TITLES if p[0] == "hedge"
+                  else schema.SECTION_LABELS.get(p[0], {}))
         label = titles.get(p[-1], p[-1].replace("_", " ").capitalize())
         if p[:2] == ("brokers", "lots"):
             label = f"Lots on {p[-1]}"

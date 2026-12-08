@@ -76,8 +76,9 @@ def mode_of(c: dict) -> str:
     return c.get("mode") or ("paper" if any(str(k).startswith("paper-") for k in c.get("legs") or {}) else "live")
 
 
-def bot_state() -> dict:
-    doc = cached("status", 2, lambda: storage().find_one("status", {"id": "bot"})) or {}
+def bot_state(strategy: str = "nexus") -> dict:
+    sid = process.status_id(strategy)
+    doc = cached("status:" + sid, 2, lambda: storage().find_one("status", {"id": sid})) or {}
     a = age(doc.get("updated_at"))
     running = a is not None and a < 40 and doc.get("state") not in ("STOPPED", "KILLED")
     return {**doc, "running": running, "age": a, "tick_age": age(doc.get("ltp_at")), "candle_age": age(doc.get("last_candle_at")), "state": doc.get("state", "STOPPED") if running else "STOPPED",
