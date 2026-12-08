@@ -529,7 +529,8 @@ class SixMBot(StrategyBot):
         if saved and (self.my_open() or not self.S.sixm.get("reselect_daily", True)):
             return saved
         if saved and str(saved.get("picked_at", ""))[:10] == now_ist().date().isoformat() and \
-                saved.get("rule") == self.contract_rule():
+                saved.get("rule") == self.contract_rule() and \
+                self.data.option_instrument(date.fromisoformat(saved["expiry"]), saved["sell_strike"], saved["opt_type"]):
             return saved
         c = self.pick_contract()
         self.storage.upsert("config", {"id": "sixm_contract"}, {"id": "sixm_contract", "contract": c})
