@@ -120,3 +120,12 @@ def test_sixm_pine_itm_strike_and_expiry_rule():
     assert six_monthly_target(date(2026, 6, 1)) == (2026, 12)
     assert six_monthly_target(date(2026, 11, 30)) == (2026, 12)
     assert six_monthly_target(date(2026, 12, 8)) == (2027, 6)
+
+
+def test_sixm_snap_to_listed_far_expiry_strikes():
+    from bot.live.strategy_bots import snap_strike
+    L = [24000.0, 25500.0, 27000.0, 28500.0]
+    assert snap_strike(L, 26000, +1) == 27000      # PE sold: deeper ITM = higher
+    assert snap_strike(L, 26000, -1) == 25500      # PE hedge / CE sold: lower
+    assert snap_strike(L, 25500, +1) == 25500      # listed: unchanged
+    assert snap_strike([], 26000, +1) == 26000     # no list: unchanged

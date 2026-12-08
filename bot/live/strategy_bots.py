@@ -40,6 +40,15 @@ def six_monthly_target(today: date):
     return today.year + 1, 6
 
 
+def snap_strike(listed, target: float, direction: int) -> float:
+    """target if listed; else the nearest listed strike on the given side (+1 above, -1 below); else the nearest."""
+    if not listed or target in listed:
+        return float(target)
+    side = [s for s in listed if (s - target) * direction > 0]
+    pool = side or listed
+    return float(min(pool, key=lambda s: abs(s - target)))
+
+
 def itm_round_strike(spot: float, opt_type: str, step: int = 1000) -> int:
     """Pine round-figure ITM strike: CE = floor(spot/step)*step, PE = ceil(spot/step)*step."""
     import math
@@ -493,8 +502,19 @@ class SixMBot(StrategyBot):
             step = int(X.get("strike_step", 100) or 100)
             sell = round(spot / step) * step + sgn * int(X.get("strike_otm_points", 0) or 0)
         buy = sell + sgn * int(X.get("hedge_otm_points", 1000) or 1000)
+        # Far expiries are listed only every 1,500 points (e.g. June 2027: 24000, 25500, 27000 ...): when the
+        # wanted strike is not listed, take the nearest listed one deeper ITM (sold) / further OTM (hedge).
+        listed = sorted({s for (e, s, t) in getattr(self.data, "options", {}) if e == exp and t == ot})
+        want_sell, want_buy = sell, buy
+        sell = snap_strike(listed, sell, -sgn)
+        buy = snap_strike(listed, sell + sgn * int(X.get("hedge_otm_points", 1000) or 1000), sgn)
+        note = ""
+        if listed and (sell != want_sell or buy != want_buy):
+            note = f"{int(want_sell)}/{int(want_buy)} {ot} not listed for {exp}; using {int(sell)}/{int(buy)}"
+            self.log.info(note)
+            self.notify(f"ℹ️ Strike adjusted: {note}")
         return {"expiry": exp.isoformat(), "opt_type": ot, "sell_strike": float(sell), "buy_strike": float(buy),
-                "spot": spot, "picked_at": now_ist().isoformat(), "rule": self.contract_rule()}
+                "spot": spot, "picked_at": now_ist().isoformat(), "rule": self.contract_rule(), "note": note}
 
     def contract_rule(self) -> str:
         """The settings a contract was picked with; a saved pick made under other settings is not reused."""
