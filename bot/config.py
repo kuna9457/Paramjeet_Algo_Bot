@@ -187,7 +187,7 @@ def _validate_hedge(h: dict) -> None:
 
 V5_SL_TYPES = ("Fixed Points (~55 pts)", "Entry Candle Low/High", "Below 20 EMA / Swing Low")
 V5_TIMEFRAMES = (15, 30, 60)
-SIXM_EXPIRY_MODES = ("six_monthly", "current_monthly", "next_monthly", "fixed_date")
+SIXM_EXPIRY_MODES = ("six_monthly", "six_monthly_min_days", "current_monthly", "next_monthly", "fixed_date")
 
 
 def _validate_v5(v: dict) -> None:
@@ -233,6 +233,10 @@ def _validate_sixm(v: dict) -> None:
         raise ValueError("sixm.timeframe must be at least 1 minute")
     if float(v.get("poll_sec", 5)) < 2:
         raise ValueError("sixm.poll_sec must be at least 2 seconds (Upstox rate limits)")
+    if v.get("strike_mode", "itm_round") not in ("itm_round", "atm_offset"):
+        raise ValueError("sixm.strike_mode must be itm_round or atm_offset")
+    if int(v.get("itm_step", 1000) or 0) <= 0 or int(v.get("itm_step", 1000)) % 50:
+        raise ValueError("sixm.itm_step must be a positive multiple of 50")
     step = int(v.get("strike_step", 100) or 0)
     if step <= 0 or int(v.get("strike_otm_points", 0)) % 50 or int(v.get("hedge_otm_points", 1000)) % 50:
         raise ValueError("sixm.strike_step must be > 0 and the OTM point settings multiples of 50")

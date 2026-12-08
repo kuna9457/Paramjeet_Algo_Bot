@@ -139,7 +139,7 @@ def test_sixm_emulator_gap_fill_and_orders_persist():
 def test_sixm_tp1_limit_then_sl_same_bar_and_be_after():
     e = warm_engine()
     e.pos, e.pos_prev_close, e.entry_px, e.init_sl, e.tp1_px = 2, 2, 100.0, 120.0, 88.0
-    e.exits = {"TP1_LOT1": {"qty": 1, "limit": 88.0, "stop": 120.0}, "SL_LOT2": {"qty": 1, "stop": 120.0}}
+    e.exits = {"TP1_12%": {"qty": 1, "limit": 88.0, "stop": 120.0}, "SL_ATRx4": {"qty": 1, "stop": 120.0}}
     # open 95, low 87 first (high farther), then high 121 -> TP1 at 88, rest stopped at 120
     ev = e.on_bar(C(datetime(2026, 6, 1, 9, 15, tzinfo=IST), 95, 121, 87, 110))
     assert [(x.kind, x.price, x.reason) for x in ev] == [("TP1", 88.0, "TP1"), ("EXIT", 120.0, "SL")]
@@ -149,7 +149,7 @@ def test_sixm_tp1_limit_then_sl_same_bar_and_be_after():
 def test_sixm_after_tp1_break_even_stop_and_ema_close():
     e = warm_engine()
     e.pos, e.pos_prev_close, e.entry_px, e.init_sl, e.tp1_px, e.tp1_hit = 1, 1, 100.0, 120.0, 88.0, True
-    e.exits = {"SL_LOT2": {"qty": 1, "stop": 120.0}, "BE_LOT2": {"qty": 1, "stop": 100.0}}
+    e.exits = {"SL_ATRx4": {"qty": 1, "stop": 120.0}, "BE_SL": {"qty": 1, "stop": 100.0}}
     ev = e.on_bar(C(datetime(2026, 6, 1, 9, 15, tzinfo=IST), 95, 101, 94, 99))
     assert [(x.kind, x.price, x.reason) for x in ev] == [("EXIT", 100.0, "BE")]
     e2 = warm_engine()

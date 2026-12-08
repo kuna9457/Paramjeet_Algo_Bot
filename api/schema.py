@@ -93,7 +93,9 @@ CHOICES.update({
     "v5.timeframe": [15, 30, 60],
     "v5.sl_type": ["Fixed Points (~55 pts)", "Entry Candle Low/High", "Below 20 EMA / Swing Low"],
     "sixm.option_type": ["PE", "CE"],
-    "sixm.expiry_mode": ["six_monthly", "current_monthly", "next_monthly", "fixed_date"],
+    "sixm.expiry_mode": ["six_monthly", "six_monthly_min_days", "current_monthly", "next_monthly", "fixed_date"],
+    "sixm.strike_mode": ["itm_round", "atm_offset"],
+    "sixm.itm_step": [500, 1000, 1500, 2000],
 })
 V5_TITLES = {
     "timeframe": "Analysis Timeframe (minutes)", "allow_0915": "Allow 09:15 AM Opening Candle Entry",
@@ -113,8 +115,9 @@ SIXM_TITLES = {
     "rsi_max": "RSI Max (<)", "lots": "Lots Sold (half booked at TP1)", "atr_sl_mult": "Initial SL = Entry + ATR x",
     "tp1_pct": "TP1 Target % (first half)", "option_type": "Option Type Charted & Sold",
     "expiry_mode": "Expiry", "expiry_date": "Exact Expiry Date (fixed_date only)",
-    "min_days_to_expiry": "Min Days to Expiry", "strike_step": "Strike Rounding (ATM)",
-    "strike_otm_points": "Sold Strike: Points OTM (0 = ATM)", "hedge_otm_points": "Hedge: Points Further OTM than Sold",
+    "min_days_to_expiry": "Min Days to Expiry (six_monthly_min_days / monthly)", "strike_step": "Strike Rounding (atm_offset only)",
+    "strike_mode": "Sold Strike Rule (itm_round = Pine ITM round figure)", "itm_step": "Round-Figure ITM Step (itm_round)",
+    "strike_otm_points": "Sold Strike: Points OTM (atm_offset only, 0 = ATM)", "hedge_otm_points": "Hedge: Points Further OTM than Sold",
     "reselect_daily": "Pick the Contract Again Each Morning (when flat)", "warmup_days": "History Days for Indicators",
     "poll_sec": "Option Price Check Interval (sec)", "late_entry_on_bar_close": "Enter at Candle Close if a Touch Was Missed",
 }

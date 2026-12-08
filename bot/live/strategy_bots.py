@@ -30,6 +30,21 @@ from ..strategies import direction_v5 as V5
 from ..strategies.sixm150 import DEFAULTS as SIXM_DEFAULTS, SixMonthEngine
 from .runner import KILL_FILE, build_broker
 
+
+def six_monthly_target(today: date):
+    """Pine activeExpStr: Jan-May -> June, Jun-Nov -> December, December -> next June (year, month)."""
+    if today.month < 6:
+        return today.year, 6
+    if today.month < 12:
+        return today.year, 12
+    return today.year + 1, 6
+
+
+def itm_round_strike(spot: float, opt_type: str, step: int = 1000) -> int:
+    """Pine round-figure ITM strike: CE = floor(spot/step)*step, PE = ceil(spot/step)*step."""
+    import math
+    return int((math.ceil if opt_type == "PE" else math.floor)(spot / step) * step)
+
 LABELS = {"v5": "Nifty Direction V5", "sixm": "Six-Monthly 150M Sell"}
 SHORT = {"v5": "V5", "sixm": "6M"}
 
@@ -446,6 +461,10 @@ class SixMBot(StrategyBot):
             d = date.fromisoformat(str(X.get("expiry_date")))
             return d if d in ex else None
         if mode == "six_monthly":
+            y, m = six_monthly_target(today)
+            inside = [e for e in ex if e.year == y and e.month == m]
+            return inside[-1] if inside else None
+        if mode == "six_monthly_min_days":
             return next((e for e in months if e.month in (6, 12)), None)
         if mode == "current_monthly":
             return months[0] if months else None
@@ -460,10 +479,13 @@ class SixMBot(StrategyBot):
         spot = self.data.ltp([idx]).get(idx.key)
         if not spot:
             raise BrokerError("no NIFTY price to choose the strike")
-        step, ot = int(X.get("strike_step", 100) or 100), X.get("option_type", "PE")
-        atm = round(spot / step) * step
+        ot = X.get("option_type", "PE")
         sgn = -1 if ot == "PE" else 1                                       # OTM: PE below, CE above
-        sell = atm + sgn * int(X.get("strike_otm_points", 0) or 0)
+        if X.get("strike_mode", "itm_round") == "itm_round":
+            sell = itm_round_strike(spot, ot, int(X.get("itm_step", 1000) or 1000))
+        else:
+            step = int(X.get("strike_step", 100) or 100)
+            sell = round(spot / step) * step + sgn * int(X.get("strike_otm_points", 0) or 0)
         buy = sell + sgn * int(X.get("hedge_otm_points", 1000) or 1000)
         return {"expiry": exp.isoformat(), "opt_type": ot, "sell_strike": float(sell), "buy_strike": float(buy),
                 "spot": spot, "picked_at": now_ist().isoformat()}

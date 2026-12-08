@@ -108,3 +108,15 @@ def test_sixm_candle_close_syncs_flat_strategy(tmp_path, monkeypatch):
     # the closed candle never went below the stop (data differs from the tick) -> strategy flat -> combo closed
     bot.on_close(Candle(datetime(2026, 12, 3, 9, 15, tzinfo=IST), 210, 215, 205, 212))
     assert bot.my_open() == []
+
+
+def test_sixm_pine_itm_strike_and_expiry_rule():
+    from datetime import date
+    from bot.live.strategy_bots import itm_round_strike, six_monthly_target
+    assert itm_round_strike(26340, "CE") == 26000 and itm_round_strike(26340, "PE") == 27000
+    assert itm_round_strike(26000, "CE") == 26000 and itm_round_strike(26000, "PE") == 26000
+    assert itm_round_strike(26340, "PE", 500) == 26500
+    assert six_monthly_target(date(2026, 5, 31)) == (2026, 6)
+    assert six_monthly_target(date(2026, 6, 1)) == (2026, 12)
+    assert six_monthly_target(date(2026, 11, 30)) == (2026, 12)
+    assert six_monthly_target(date(2026, 12, 8)) == (2027, 6)

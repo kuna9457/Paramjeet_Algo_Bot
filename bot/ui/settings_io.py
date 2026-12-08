@@ -196,6 +196,10 @@ NEW_KEYS = {
         "  hedge_max_premium: 0        # BUY (hedge) leg premium must be <= this, else the trade is skipped (0 = no limit)",
     ),
 }
+NEW_KEYS["sixm"] = (
+    "  strike_mode: itm_round      # itm_round (Pine: CE = spot rounded down, PE = spot rounded up to itm_step) | atm_offset",
+    "  itm_step: 1000              # itm_round: round-figure step (Pine \"Round-Figure ITM Step\")",
+)
 NEW_STRATEGY_KEYS = NEW_KEYS["strategy"]   # kept for backwards compatibility
 # Hedge keys of the old debit/credit pair modes - no longer used, removed from older settings files.
 LEGACY_KEYS = {"hedge": ("pair_mode", "range_min", "range_max", "credit_min", "credit_max",

@@ -138,10 +138,10 @@ class SixMonthEngine:
             return
         self.pos -= qty
         self._lots_closed.append((qty, px))
-        if oid == "TP1_LOT1" and kind == "buy_limit":
+        if oid == "TP1_12%" and kind == "buy_limit":
             reason = "TP1"
         else:
-            reason = {"TP1_LOT1": "SL", "SL_LOT2": "SL", "BE_LOT2": "BE", "CLOSE": "EMA"}.get(oid, oid)
+            reason = {"TP1_12%": "SL", "SL_ATRx4": "SL", "BE_SL": "BE", "CLOSE": "EMA"}.get(oid, oid)
         evk = "EXIT" if self.pos == 0 else ("TP1" if reason == "TP1" else "PART")
         ev.append(SixMEvent(evk, bi, tstr, px, qty, reason, self.init_sl, self.tp1_px))
         if self.pos == 0:
@@ -254,11 +254,11 @@ class SixMonthEngine:
             if self.pos <= self.half and not self.tp1_hit:
                 self.tp1_hit = True
             if not self.tp1_hit:
-                self.exits["TP1_LOT1"] = {"qty": self.half, "limit": self.tp1_px, "stop": self.init_sl}
-                self.exits["SL_LOT2"] = {"qty": self.N - self.half, "stop": self.init_sl}
+                self.exits["TP1_12%"] = {"qty": self.half, "limit": self.tp1_px, "stop": self.init_sl}
+                self.exits["SL_ATRx4"] = {"qty": self.N - self.half, "stop": self.init_sl}
             else:
-                self.exits.pop("TP1_LOT1", None)
-                self.exits["BE_LOT2"] = {"qty": self.N - self.half, "stop": self.entry_px}
+                self.exits.pop("TP1_12%", None)
+                self.exits["BE_SL"] = {"qty": self.N - self.half, "stop": self.entry_px}
                 if ema is not None and b.close > ema:
                     self.close_next_open = True
 
