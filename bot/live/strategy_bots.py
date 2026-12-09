@@ -458,6 +458,35 @@ class SixMBot(StrategyBot):
     """Six-Monthly 150M: the engine replays the Pine orders on candle close; between closes the live option price
     triggers the same orders (entry stop, TP1 limit, SL / break-even stops) as soon as they are touched."""
     key = "sixm"
+    SIDE_ATTRS = ("k", "inst", "engine", "fired", "last_bar_time", "_done_due", "_last_fetch", "_last_px", "ltp", "ltp_at")
+
+    # ------------------------------------------------------------------ CE / PE sides
+    def side_types(self) -> List[str]:
+        """option_type BOTH = one independent strategy on a CE chart and one on a PE chart (as two TradingView
+        charts running the same script); whichever side gives a signal is traded."""
+        ot = str(self.S.sixm.get("option_type", "BOTH") or "BOTH").upper()
+        return ["CE", "PE"] if ot == "BOTH" else [ot]
+
+    def use(self, ot: Optional[str]):
+        """Switch the per-side state (contract, chart, engine, candle bookkeeping) to side ot (None = all sides)."""
+        sides = self.__dict__.setdefault("sides", {})
+        cur = self.__dict__.get("side")
+        if cur is not None:
+            sides[cur] = {a: getattr(self, a, None) for a in self.SIDE_ATTRS}
+        self.side = ot
+        if ot is not None:
+            st = sides.get(ot) or {"fired": set(), "_last_px": 0, "_last_fetch": 0}
+            for a in self.SIDE_ATTRS:
+                setattr(self, a, st.get(a))
+
+    def my_open(self) -> List[dict]:
+        mine = super().my_open()
+        side = self.__dict__.get("side")
+        return [c for c in mine if (c.get("sell") or {}).get("type", "PE") == side] if side else mine
+
+    def record(self, event_kind: str, **doc):
+        side = self.__dict__.get("side")
+        super().record(event_kind, **({"side": side, **doc} if side else doc))
 
     def cfg(self) -> dict:
         c = dict(SIXM_DEFAULTS)
@@ -485,7 +514,7 @@ class SixMBot(StrategyBot):
             return months[0] if months else None
         return months[1] if len(months) > 1 else (months[0] if months else None)
 
-    def pick_contract(self) -> dict:
+    def pick_contract(self, ot: Optional[str] = None) -> dict:
         X = self.S.sixm
         exp = self.pick_expiry(now_ist().date())
         if not exp:
@@ -494,7 +523,7 @@ class SixMBot(StrategyBot):
         spot = self.data.ltp([idx]).get(idx.key)
         if not spot:
             raise BrokerError("no NIFTY price to choose the strike")
-        ot = X.get("option_type", "PE")
+        ot = ot or self.side or self.side_types()[0]
         sgn = -1 if ot == "PE" else 1                                       # OTM: PE below, CE above
         if X.get("strike_mode", "itm_round") == "itm_round":
             sell = itm_round_strike(spot, ot, int(X.get("itm_step", 1000) or 1000))
@@ -514,29 +543,50 @@ class SixMBot(StrategyBot):
             self.log.info(note)
             self.notify(f"ℹ️ Strike adjusted: {note}")
         return {"expiry": exp.isoformat(), "opt_type": ot, "sell_strike": float(sell), "buy_strike": float(buy),
-                "spot": spot, "picked_at": now_ist().isoformat(), "rule": self.contract_rule(), "note": note}
+                "spot": spot, "picked_at": now_ist().isoformat(), "rule": self.contract_rule(ot), "note": note}
 
-    def contract_rule(self) -> str:
+    def contract_rule(self, ot: Optional[str] = None) -> str:
         """The settings a contract was picked with; a saved pick made under other settings is not reused."""
         X = self.S.sixm
-        return "|".join(str(X.get(k, "")) for k in ("option_type", "strike_mode", "itm_step", "strike_step",
+        return "|".join([str(ot or self.side)] + [str(X.get(k, "")) for k in ("strike_mode", "itm_step", "strike_step",
                                                     "strike_otm_points", "hedge_otm_points", "expiry_mode",
-                                                    "expiry_date", "min_days_to_expiry"))
+                                                    "expiry_date", "min_days_to_expiry")])
 
     def contract(self) -> dict:
         """Keep the charted contract while a combo is open; otherwise (re)pick it each morning when enabled."""
-        saved = (self.storage.find_one("config", {"id": "sixm_contract"}) or {}).get("contract")
+        doc_id = f"sixm_contract_{self.side}"
+        saved = (self.storage.find_one("config", {"id": doc_id}) or {}).get("contract")
         if saved and (self.my_open() or not self.S.sixm.get("reselect_daily", True)):
             return saved
         if saved and str(saved.get("picked_at", ""))[:10] == now_ist().date().isoformat() and \
-                saved.get("rule") == self.contract_rule() and \
+                saved.get("rule") == self.contract_rule(self.side) and \
                 self.data.option_instrument(date.fromisoformat(saved["expiry"]), saved["sell_strike"], saved["opt_type"]):
             return saved
-        c = self.pick_contract()
-        self.storage.upsert("config", {"id": "sixm_contract"}, {"id": "sixm_contract", "contract": c})
+        c = self.pick_contract(self.side)
+        self.storage.upsert("config", {"id": doc_id}, {"id": doc_id, "contract": c})
         return c
 
     def warmup(self):
+        self.use(None)
+        self.sides = {}
+        errors = []
+        for ot in self.side_types():
+            self.use(ot)
+            try:
+                self.warmup_side()
+            except Exception as e:  # noqa - one side failing must not stop the other
+                if len(self.side_types()) == 1:
+                    raise
+                self.log.exception("%s side could not start", ot)
+                self.notify(f"❌ {ot} side could not start: {e}")
+                errors.append(ot)
+            self.use(None)
+        for ot in errors:
+            self.sides.pop(ot, None)
+        if not self.sides:
+            raise BrokerError("no CE / PE side could start")
+
+    def warmup_side(self):
         self.k = self.contract()
         exp = date.fromisoformat(self.k["expiry"])
         self.inst = self.data.option_instrument(exp, self.k["sell_strike"], self.k["opt_type"])
@@ -549,7 +599,7 @@ class SixMBot(StrategyBot):
         self.last_bar_time = bars[-1].time if bars else None
         self.fired = set()
         p = self.engine.position()
-        self.notify(f"{LABELS[self.key]} bot started ({self.mode}) · chart {self.inst.symbol} {self.tf()}m · "
+        self.notify(f"{LABELS[self.key]} {self.side} side started ({self.mode}) · chart {self.inst.symbol} {self.tf()}m · "
                     f"warm-up {len(bars)} bars\nStrategy: {p['lots']} lots short" +
                     (f" @ {p['entry']:.2f} SL {p['sl']:.2f}" if p["lots"] else
                      f" flat · entry stop {p['entry_stop']}" if p["entry_stop"] else " flat") +
@@ -562,15 +612,35 @@ class SixMBot(StrategyBot):
                 self.reduce(c, self.engine.half, "TP1 (restart sync)")
 
     def status_extra(self) -> dict:
-        e = getattr(self, "engine", None)
-        if e is None:
+        out = {}
+        for ot, st in (self.__dict__.get("sides") or {}).items():
+            if self.__dict__.get("side") == ot:
+                st = {a: getattr(self, a, None) for a in self.SIDE_ATTRS}
+            e = st.get("engine")
+            if e is None:
+                continue
+            out[ot] = {"position": e.position(), "stats": e.stats(), "contract": st.get("k"),
+                       "chart_symbol": getattr(st.get("inst"), "symbol", None), "ltp": st.get("ltp"),
+                       "last_bar": st["last_bar_time"].isoformat() if st.get("last_bar_time") else None,
+                       "diag": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in e.diag.items()}}
+        if not out:
             return {}
-        return {"position": e.position(), "stats": e.stats(), "contract": getattr(self, "k", None),
-                "chart_symbol": getattr(getattr(self, "inst", None), "symbol", None),
-                "diag": {k: (round(v, 2) if isinstance(v, float) else v) for k, v in e.diag.items()}}
+        stats = [s["stats"] for s in out.values()]
+        total = {k: round(sum(s.get(k) or 0 for s in stats), 2) for k in ("trades", "wins", "points")}
+        first = next(iter(out.values()))
+        return {"sides": out, "stats": total, "position": first["position"], "contract": first["contract"],
+                "chart_symbol": " + ".join(s["chart_symbol"] or "" for s in out.values())}
 
     # ------------------------------------------------------------------ live order triggers
     def step(self, n: datetime):
+        for ot in list(self.__dict__.get("sides") or {}):
+            self.use(ot)
+            try:
+                self.step_side(n)
+            finally:
+                self.use(None)
+
+    def step_side(self, n: datetime):
         e = self.engine
         o = e.orders()
         live = o["entry_stop"] is not None or e.pos > 0 or bool(self.my_open()) or o["close_next_open"]
@@ -612,7 +682,7 @@ class SixMBot(StrategyBot):
                 self.close(c, "BE")
 
     def enter(self, px: float, why: str):
-        tid = tid_of("6M", -1, now_ist().isoformat())
+        tid = tid_of(f"6M{self.side or ''}", -1, now_ist().isoformat())
         self.notify(f"🔴 [{tid}] SELL {self.inst.symbol} ({why}) | {self.engine.N} lots")
         if self.kill_active():
             return self.notify(f"[{tid}] ⛔ Kill switch active - not traded")
@@ -663,7 +733,12 @@ class SixMBot(StrategyBot):
                 self.notify(f"ℹ Candle close {b.time:%d-%b %H:%M}: strategy {ev.kind} {ev.reason} @ {ev.price:.2f}")
 
     def summary(self) -> str:
-        return f"📊 Day end · {self.inst.symbol if getattr(self, 'inst', None) else ''} · {self.engine.position()} · stats {self.engine.stats()}"
+        parts = []
+        for ot in list(self.__dict__.get("sides") or {}):
+            self.use(ot)
+            parts.append(f"{ot}: {self.inst.symbol if self.inst else ''} · {self.engine.position()} · stats {self.engine.stats()}")
+            self.use(None)
+        return "📊 Day end\n" + "\n".join(parts)
 
 
 BOTS = {"v5": V5Bot, "sixm": SixMBot}

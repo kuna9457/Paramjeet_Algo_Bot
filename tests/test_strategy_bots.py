@@ -66,6 +66,7 @@ def test_v5_entry_tp1_exit_on_its_own_combo(tmp_path, monkeypatch):
 
 def test_sixm_contract_pick_and_price_triggers(tmp_path, monkeypatch):
     bot, fake = make(sb.SixMBot, tmp_path, monkeypatch)
+    bot.use("PE")
     assert bot.pick_expiry(NOW.date()) == date(2027, 6, 29)          # nearest June / December monthly
     k = bot.pick_contract()
     assert (k["sell_strike"], k["buy_strike"], k["opt_type"]) == (26000.0, 25000.0, "PE")
@@ -98,6 +99,7 @@ def test_sixm_contract_pick_and_price_triggers(tmp_path, monkeypatch):
 
 def test_sixm_candle_close_syncs_flat_strategy(tmp_path, monkeypatch):
     bot, fake = make(sb.SixMBot, tmp_path, monkeypatch)
+    bot.use("PE")
     bot.k = bot.pick_contract()
     bot.inst = fake.option_instrument(date(2027, 6, 29), 26000.0, "PE")
     bot.engine = SixMonthEngine(bot.cfg())
@@ -129,3 +131,30 @@ def test_sixm_snap_to_listed_far_expiry_strikes():
     assert snap_strike(L, 26000, -1) == 25500      # PE hedge / CE sold: lower
     assert snap_strike(L, 25500, +1) == 25500      # listed: unchanged
     assert snap_strike([], 26000, +1) == 26000     # no list: unchanged
+
+
+def test_sixm_both_sides_trade_independently(tmp_path, monkeypatch):
+    bot, fake = make(sb.SixMBot, tmp_path, monkeypatch)
+    bot.S.sixm.option_type = "BOTH"
+    assert bot.side_types() == ["CE", "PE"]
+    for ot in ("CE", "PE"):
+        bot.use(ot)
+        bot.k = bot.pick_contract()
+        bot.inst = fake.option_instrument(date(2027, 6, 29), bot.k["sell_strike"], ot)
+        bot.engine = SixMonthEngine(bot.cfg())
+        bot.engine.entry_stop = 200.0
+    bot.use("CE")
+    assert (bot.k["opt_type"], bot.k["sell_strike"], bot.k["buy_strike"]) == ("CE", 26000.0, 27000.0)
+    bot.on_price(199.0)                                    # only the CE side signals
+    assert [c["sell"]["type"] for c in bot.my_open()] == ["CE"]
+    bot.use("PE")
+    assert bot.my_open() == []                             # PE side does not see the CE trade
+    bot.on_price(199.0)
+    assert [c["sell"]["type"] for c in bot.my_open()] == ["PE"]
+    bot.use(None)
+    assert sorted(c["sell"]["type"] for c in bot.my_open()) == ["CE", "PE"]
+    bot.use("CE")
+    bot.on_close(Candle(datetime(2026, 12, 3, 9, 15, tzinfo=IST), 210, 215, 205, 212))   # CE strategy flat
+    bot.use(None)
+    assert [c["sell"]["type"] for c in bot.my_open()] == ["PE"]  # PE trade untouched
+    assert set(bot.status_extra()["sides"]) == {"CE", "PE"}

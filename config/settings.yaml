@@ -215,7 +215,7 @@ sixm:
   atr_sl_mult: 4.0            # Initial SL = entry + ATR x this
   tp1_pct: 12.0               # TP1 target % below the entry (first half)
   # === Contract ===
-  option_type: PE             # PE | CE - which option is charted and sold
+  option_type: BOTH           # BOTH (CE and PE charts traded side by side, whichever signals) | CE | PE
   expiry_mode: six_monthly    # six_monthly (Pine: Jan-May -> June, Jun-Nov -> Dec, Dec -> next June) | six_monthly_min_days | current_monthly | next_monthly | fixed_date
   expiry_date: ""             # YYYY-MM-DD, only for expiry_mode = fixed_date
   min_days_to_expiry: 30      # six_monthly_min_days / monthly: skip expiries with fewer days left

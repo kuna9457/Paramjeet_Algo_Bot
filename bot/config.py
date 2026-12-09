@@ -218,8 +218,8 @@ def _validate_sixm(v: dict) -> None:
     lots = int(v.get("lots", 2))
     if lots < 2 or lots % 2:
         raise ValueError("sixm.lots must be an even number, at least 2 (half is booked at TP1)")
-    if v.get("option_type", "PE") not in ("PE", "CE"):
-        raise ValueError("sixm.option_type must be PE or CE")
+    if str(v.get("option_type", "BOTH")).upper() not in ("PE", "CE", "BOTH"):
+        raise ValueError("sixm.option_type must be BOTH, CE or PE")
     mode = v.get("expiry_mode", "six_monthly")
     if mode not in SIXM_EXPIRY_MODES:
         raise ValueError(f"sixm.expiry_mode must be one of {SIXM_EXPIRY_MODES}")
