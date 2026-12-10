@@ -13,6 +13,10 @@ Logic version is chosen by StrategySettings.strategy_version:
             order blocks, max 5 live OB/FVG zones per list with mitigated zones cleared, OB mitigation style active,
             no HTF IDM, 10 stored pivots. Its `inActiveWindow` / drawing-window guards are TradingView speed limits only
             (the bot always processes every bar).
+  "v9.3" -> everything in v9.2 plus the v9.3 changes (guarded by `self.v93`): chart-native MTF (no request.security):
+            HTF bias = close[1] vs EMA(20 x HTF/chart ratio)[1] on chart bars, CHoCH structure pivots on chart bars
+            with lookback htfSwingLength x ratio (max 60), HTF order-block candles aggregated from every N chart bars,
+            dealing-range leg tracking, CHoCH-flip and READY-FOR-TRADE alerts (diag only, no trading effect).
 The order of operations inside on_bar() is the same as the Pine script top-to-bottom order,
 because many variables are read and written in the same bar.
 `None` == Pine `na`. All bars fed to on_bar() are CLOSED bars (barstate.isconfirmed == true).
@@ -110,9 +114,10 @@ class NexusEngine:
     def __init__(self, s: StrategySettings):
         self.s = s
         ver = str(getattr(s, "strategy_version", "v7.4"))
-        self.v92 = ver == "v9.2"
-        self.v87 = ver in ("v8.7", "v9.2")         # v9.2 contains every v8.7 change
-        self.v8 = ver in ("v8.0", "v8.7", "v9.2")  # v8.7 contains every v8.0 change
+        self.v93 = ver == "v9.3"
+        self.v92 = ver in ("v9.2", "v9.3")         # v9.3 contains every v9.2 change
+        self.v87 = ver in ("v8.7", "v9.2", "v9.3")         # v9.2 contains every v8.7 change
+        self.v8 = ver in ("v8.0", "v8.7", "v9.2", "v9.3")  # v8.7 contains every v8.0 change
         ctf = s.chart_timeframe
         self.chart_tf = ctf
         self.bar_index = -1
@@ -153,6 +158,22 @@ class NexusEngine:
         if self.useHtfFvg:
             need.setdefault(self.fvgTfm, [])
         self.ctx: Dict[int, HTFContext] = {tf: HTFContext(tf, lens) for tf, lens in need.items()}
+        # v9.3 chart-native MTF: ratios of the HTF / CHoCH timeframes to the chart timeframe (Pine math.round)
+        ratio = lambda tf: max(1, int(math.floor(tf / ctf + 0.5))) if tf >= ctf else 1   # noqa: E731
+        self.htfMult = ratio(self.htfTf)
+        self.chochMult = ratio(self.chochTf)
+        if self.v93:
+            self.useHtfStructure = s.chochStructureTf != "" and self.chochMult > 1
+        self.effChochPivotLen = min(60, int(s.htfSwingLength) * self.chochMult)
+        self.emaHtf = EMA(min(500, 20 * self.htfMult))
+        self.emaHtfPrev = None
+        self.bkt = None              # current synthetic HTF OB bucket [open, high, low, close]
+        self.bktIdx = None
+        self.htfOb = (None, None, None, None, None)
+        self.drLegLow = self.drLegHigh = None
+        self.prevTrendBias = 0
+        self.prevPSLBar = self.prevPSHBar = None
+        self.prevRawReadyBuy = self.prevRawReadySell = False
         self.prev: Dict[str, Optional[float]] = {}
 
         # --- 4. structure state
@@ -308,22 +329,32 @@ class NexusEngine:
         rawIntHigh = pivot_high(self.H, s.idmLookback, s.idmLookback)
         rawIntLow = pivot_low(self.L, s.idmLookback, s.idmLookback)
 
-        hsnap = self.ctx[max(self.htfTf, self.chart_tf)].snap
-        htfClose, htfEma20 = hsnap["close_1"], hsnap["ema20_1"]
+        if self.v93:   # chart-native: close[1] vs ta.ema(close, 20 x ratio)[1]
+            htfClose, htfEma20 = prev_close, self.emaHtfPrev
+            self.emaHtfPrev = self.emaHtf.update(close)
+        else:
+            hsnap = self.ctx[max(self.htfTf, self.chart_tf)].snap
+            htfClose, htfEma20 = hsnap["close_1"], hsnap["ema20_1"]
         if htfClose is not None and htfEma20 is not None:
             htfBias = 1 if htfClose > htfEma20 else (-1 if htfClose < htfEma20 else 0)
         else:
             htfBias = 0
 
         # Structure pivots (HTF or chart)
-        if self.useHtfStructure:
-            sn = self.ctx[self.chochTf].snap
-            htfLastPh = sn["ph"].get(s.htfSwingLength)
-            htfLastPl = sn["pl"].get(s.htfSwingLength)
+        if self.v93:   # chart-native pivots with lookback htfSwingLength x ratio
+            htfLastPh = pivot_high(self.H, self.effChochPivotLen, self.effChochPivotLen) if self.useHtfStructure else None
+            htfLastPl = pivot_low(self.L, self.effChochPivotLen, self.effChochPivotLen) if self.useHtfStructure else None
+            newHtfHigh = self.useHtfStructure and htfLastPh is not None
+            newHtfLow = self.useHtfStructure and htfLastPl is not None
         else:
-            htfLastPh = htfLastPl = None
-        newHtfHigh = self.useHtfStructure and self._changed("htfLastPh", htfLastPh)
-        newHtfLow = self.useHtfStructure and self._changed("htfLastPl", htfLastPl)
+            if self.useHtfStructure:
+                sn = self.ctx[self.chochTf].snap
+                htfLastPh = sn["ph"].get(s.htfSwingLength)
+                htfLastPl = sn["pl"].get(s.htfSwingLength)
+            else:
+                htfLastPh = htfLastPl = None
+            newHtfHigh = self.useHtfStructure and self._changed("htfLastPh", htfLastPh)
+            newHtfLow = self.useHtfStructure and self._changed("htfLastPl", htfLastPl)
         isNewPivotHigh = newHtfHigh if self.useHtfStructure else rawPivotHigh is not None
         regPivotHighVal = htfLastPh if self.useHtfStructure else rawPivotHigh
         isNewPivotLow = newHtfLow if self.useHtfStructure else rawPivotLow is not None
@@ -342,8 +373,9 @@ class NexusEngine:
         regIdmLowVal = htfLastIl if self.useHtfIdm else rawIntLow
 
         # ============================================================ 4. MARKET STRUCTURE
+        htfPivotBack = self.effChochPivotLen if self.v93 else max(s.htfSwingLength * 2, 5)
         if isNewPivotHigh:
-            pBar = bi - (max(s.htfSwingLength * 2, 5) if self.useHtfStructure else s.swingLength)
+            pBar = bi - (htfPivotBack if self.useHtfStructure else s.swingLength)
             if self.v8:
                 pBar = max(0, pBar)
             self.pivotHighLevels.insert(0, regPivotHighVal)
@@ -365,7 +397,7 @@ class NexusEngine:
                 self.protectedStrongHighBar = pBar
 
         if isNewPivotLow:
-            pBar = bi - (max(s.htfSwingLength * 2, 5) if self.useHtfStructure else s.swingLength)
+            pBar = bi - (htfPivotBack if self.useHtfStructure else s.swingLength)
             if self.v8:
                 pBar = max(0, pBar)
             self.pivotLowLevels.insert(0, regPivotLowVal)
@@ -577,7 +609,20 @@ class NexusEngine:
         recentBearIdmSweep = (bi - self.lastBearSweepBar) <= 15
 
         # ============================================================ 6. ORDER BLOCKS & FVG
-        if self.useHtfOb:
+        if self.v93:   # synthetic HTF OB candles: every chochMult chart bars (Pine obBucket = bar_index / ratio)
+            idx = bi // max(1, self.chochMult)
+            if self.bkt is None:
+                self.bkt = [open_, high, low, close]
+            elif self.bktIdx is not None and idx != self.bktIdx:
+                self.htfOb = (self.bkt[0], self.bkt[1], self.bkt[2], self.bkt[3], self.bktIdx)
+                self.bkt = [open_, high, low, close]
+            else:
+                self.bkt[1] = max(self.bkt[1], high)
+                self.bkt[2] = min(self.bkt[2], low)
+                self.bkt[3] = close
+            self.bktIdx = idx
+            o1, h1, l1, c1, t1 = self.htfOb if self.useHtfOb else (None,) * 5
+        elif self.useHtfOb:
             o1, h1, l1, c1, t1 = self.ctx[self.obTfm].snap["ohlct_1"]
         else:
             o1 = h1 = l1 = c1 = t1 = None
@@ -797,14 +842,31 @@ class NexusEngine:
                     f.mitigated = True
 
         # ============================================================ 7. DEALING RANGE & FILTERS
+        if self.v93:   # dealing-range leg: running low of the bearish leg / high of the bullish leg
+            if self.trendBias == -1:
+                self.drLegLow = (low if (self.drLegLow is None or self.prevTrendBias != -1
+                                         or self.protectedStrongHighBar != self.prevPSHBar)
+                                 else min(self.drLegLow, low))
+            else:
+                self.drLegLow = None
+            if self.trendBias == 1:
+                self.drLegHigh = (high if (self.drLegHigh is None or self.prevTrendBias != 1
+                                           or self.protectedStrongLowBar != self.prevPSLBar)
+                                  else max(self.drLegHigh, high))
+            else:
+                self.drLegHigh = None
+            self.prevTrendBias, self.prevPSLBar, self.prevPSHBar = (self.trendBias, self.protectedStrongLowBar,
+                                                                     self.protectedStrongHighBar)
+        legLow = self.drLegLow if self.v93 else None
+        legHigh = self.drLegHigh if self.v93 else None
         if self.trendBias == 1 and self.protectedStrongLow is not None:
             activeRangeLow = self.protectedStrongLow
         else:
-            activeRangeLow = self.pivotLowLevels[0] if self.pivotLowLevels else globalLowestLow25
+            activeRangeLow = nz(legLow, self.pivotLowLevels[0] if self.pivotLowLevels else globalLowestLow25)
         if self.trendBias == -1 and self.protectedStrongHigh is not None:
             activeRangeHigh = self.protectedStrongHigh
         else:
-            activeRangeHigh = self.pivotHighLevels[0] if self.pivotHighLevels else globalHighestHigh25
+            activeRangeHigh = nz(legHigh, self.pivotHighLevels[0] if self.pivotHighLevels else globalHighestHigh25)
         rangeHigh = max(nz(activeRangeHigh, high), high)
         rangeLow = min(nz(activeRangeLow, low), low)
         if atr14 is not None and (rangeHigh - rangeLow) < atr14 * 2.0:
@@ -1032,6 +1094,27 @@ class NexusEngine:
             "tp1Hit": self.tp1Hit, "accumulatedNetR": self.accumulatedNetR,
             "onHold": onHold, "consecutiveLosses": self.consecutiveLosses,
         }
+        if self.v93:   # v9.3 alerts: CHoCH direction flip and READY FOR TRADE (setup armed, waiting for the break)
+            armedB = [("OB", s.strat3_OB and touchBullObFirst), ("FVG", s.strat4_FVG and touchBullFvgFirst),
+                      ("CHoCH", s.strat2_CHOCH and not self.bullChochRetested and self.chochZoneTouchedBull
+                       and bi >= self.lastBullChochBar + 2 and (bi - self.lastBullChochBar) <= 35 and passFilter_Strat9_Buy),
+                      ("IDM", s.strat1_IDM and (bullSweepTriggered or recentBullIdmSweep) and idmValidBullPoi)]
+            armedS = [("OB", s.strat3_OB and touchBearObFirst), ("FVG", s.strat4_FVG and touchBearFvgFirst),
+                      ("CHoCH", s.strat2_CHOCH and not self.bearChochRetested and self.chochZoneTouchedBear
+                       and bi >= self.lastBearChochBar + 2 and (bi - self.lastBearChochBar) <= 35 and passFilter_Strat9_Sell),
+                      ("IDM", s.strat1_IDM and (bearSweepTriggered or recentBearIdmSweep) and idmValidBearPoi)]
+            free = (not s.filterDuplicateTrades) or self.activeTradeDir == 0
+            rawB = bool(isBullishRegime and any(a for _, a in armedB) and allFiltersPass_Buy and free and not onHold
+                        and not triggerBuy)
+            rawS = bool(isBearishRegime and any(a for _, a in armedS) and allFiltersPass_Sell and free and not onHold
+                        and not triggerSell)
+            self.diag.update({
+                "chochFlip": 1 if isBullishChoch else (-1 if isBearishChoch else 0),
+                "readyBuy": next((n for n, a in armedB if a), "IDM") if rawB and not self.prevRawReadyBuy else "",
+                "readySell": next((n for n, a in armedS if a), "IDM") if rawS and not self.prevRawReadySell else "",
+                "high": high, "low": low,
+            })
+            self.prevRawReadyBuy, self.prevRawReadySell = rawB, rawS
         if self.v92:   # v9.2 end of bar: lists with more than 3 zones drop their mitigated zones
             for lst in (self.bullObList, self.bearObList, self.bullFvgList, self.bearFvgList):
                 if len(lst) > 3:

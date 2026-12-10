@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SETTINGS = ROOT / "config" / "settings.yaml"
 PRESETS_DIR = ROOT / "config" / "presets"
-STRATEGY_VERSIONS = ("v7.4", "v8.0", "v8.7", "v9.2")
+STRATEGY_VERSIONS = ("v7.4", "v8.0", "v8.7", "v9.2", "v9.3")
 SL_MODES = ("Fixed Points (Preset)", "Swing High/Low", "Custom Points", "ATR Adaptive (3.0x)")
 
 
@@ -26,6 +26,7 @@ def load_preset(version: str) -> dict:
 class StrategySettings:
     # 0. Logic version: "v7.4" (original, default) | "v8.0" (per-trigger lock) | "v8.7" (HTML-backtest sync)
     #    | "v9.2" (Trial v9.2: ATR SL, 1.25R / 8-bar 0.5R exits, 0.55R break-even, 2-loss hold)
+    #    | "v9.3" (v9.2 + chart-native MTF structure / HTF bias / HTF OB, dealing-range leg, CHoCH & READY alerts)
     strategy_version: str = "v7.4"
     # 1. IDM
     strat1_IDM: bool = True
@@ -138,8 +139,8 @@ def _build_strategy(d: dict, bot: dict) -> StrategySettings:
         raise ValueError(f"strategy_version must be one of {STRATEGY_VERSIONS}, got {s.strategy_version!r}")
     if s.slMode not in SL_MODES:
         raise ValueError(f"slMode must be one of {SL_MODES}, got {s.slMode!r}")
-    if s.slMode == "ATR Adaptive (3.0x)" and s.strategy_version != "v9.2":
-        raise ValueError("slMode 'ATR Adaptive (3.0x)' exists only in strategy_version v9.2")
+    if s.slMode == "ATR Adaptive (3.0x)" and s.strategy_version not in ("v9.2", "v9.3"):
+        raise ValueError("slMode 'ATR Adaptive (3.0x)' exists only in strategy_version v9.2 / v9.3")
     if not 1 <= int(s.holdDurationHours) <= 6:
         raise ValueError("holdDurationHours must be 1 - 6")
     # normalise timeframe strings

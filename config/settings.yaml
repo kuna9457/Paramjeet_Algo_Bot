@@ -16,6 +16,7 @@ bot:
   exit_monitoring: tick       # tick = exit as soon as LTP crosses SL/target | candle_close = only at candle close
   mintick: 0.05
   low_api_mode: true          # TESTING: fewer Upstox calls (candles only after a candle closes, one shared price request, SL/target check every 1.5 s, quiet back-off on rate limit). false = original behaviour
+  setup_alerts: true          # Nexus v9.3: Telegram alert on CHoCH direction change and READY FOR TRADE (no orders)
 
 # ------------------------------------------------------------------ 2. BROKERS
 brokers:

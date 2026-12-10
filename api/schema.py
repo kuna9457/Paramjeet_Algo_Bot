@@ -2,7 +2,7 @@
 from bot.config import SL_MODES, STRATEGY_VERSIONS
 
 PINE_TITLES = {
-    "strategy_version": "Strategy Logic Version (v7.4 original / v8.0 / v8.7 / v9.2 latest)",
+    "strategy_version": "Strategy Logic Version (v7.4 original / v8.0 / v8.7 / v9.2 / v9.3 latest)",
     "strictTriggerLock": "Strict Lock Per Trigger (v8.0 / v8.7: no duplicate FVG/IDM/OB/CHoCH till its Target/SL)",
     "strat1_IDM": "Enable IDM Pullback Trigger", "idmTf": "IDM Sweep Timeframe",
     "idmLookback": "IDM Minor Pivot Lookback (Bars)", "strat6_IDM_Precision": "Require Strict OB/FVG Confluence for IDM",

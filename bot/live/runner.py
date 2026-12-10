@@ -383,6 +383,25 @@ class LiveBot:
                      b.open, b.high, b.low, b.close, self.engine.trendBias, self.engine.activeTradeDir,
                      [e.kind for e in events])
             self.handle_events(events)
+            self.setup_alerts()
+
+    def setup_alerts(self):
+        """v9.3 alerts (information only, no orders): CHoCH direction change and READY FOR TRADE."""
+        d = getattr(self.engine, "diag", {}) or {}
+        if not getattr(self.engine, "v93", False) or not self.S.bot.get("setup_alerts", True):
+            return
+        if d.get("chochFlip") == 1:
+            self.notify.send(f"🔄🟢 CHoCH changed to BULLISH (BUY bias) | NIFTY {d.get('close'):.2f} | "
+                             f"Strong Low {d.get('protectedStrongLow') or d.get('low'):.2f}")
+        elif d.get("chochFlip") == -1:
+            self.notify.send(f"🔄🔴 CHoCH changed to BEARISH (SELL bias) | NIFTY {d.get('close'):.2f} | "
+                             f"Strong High {d.get('protectedStrongHigh') or d.get('high'):.2f}")
+        if d.get("readyBuy"):
+            self.notify.send(f"🟡 BUY READY FOR TRADE ({d['readyBuy']}) | waiting for high break > {d.get('high'):.2f} | "
+                             f"close {d.get('close'):.2f}")
+        if d.get("readySell"):
+            self.notify.send(f"🟠 SELL READY FOR TRADE ({d['readySell']}) | waiting for low break < {d.get('low'):.2f} | "
+                             f"close {d.get('close'):.2f}")
 
     def catch_up(self):
         """Feed any bars missed while the process was idle (e.g. previous session)."""

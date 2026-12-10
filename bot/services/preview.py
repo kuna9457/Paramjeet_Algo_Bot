@@ -59,8 +59,8 @@ def simulate(side: str, S, data=None, notify_prefix: str = "🧪 TEST - no order
         sl_pts = float(sl_mode_pts)
     elif S.strategy.slMode.startswith("ATR"):
         sl_pts = 90.0                                   # sample: 3.0 x ATR on a normal-volatility day
-    rr = max(1.5 if S.strategy.strategy_version != "v9.2" else 1.25, float(S.strategy.minTargetRr))
-    tp1_r = float(S.strategy.tp1RrMultiple) if S.strategy.strategy_version == "v9.2" else 1.0
+    rr = max(1.5 if S.strategy.strategy_version not in ("v9.2", "v9.3") else 1.25, float(S.strategy.minTargetRr))
+    tp1_r = float(S.strategy.tp1RrMultiple) if S.strategy.strategy_version in ("v9.2", "v9.3") else 1.0
     px = round(ref, 2)
     ev = Event("ENTRY", 1, f"{today.isoformat()}T10:15:00+05:30", d, "OB" if buy else "FVG", px,
                px - d * sl_pts, px + d * sl_pts * rr, px + d * sl_pts * tp1_r, rr)

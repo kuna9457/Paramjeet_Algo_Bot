@@ -172,7 +172,7 @@ NEW_KEYS = {
         "  low_api_mode: true          # TESTING: fewer Upstox calls (candles only after a candle closes, one shared price request, SL/target check every 1.5 s, quiet back-off on rate limit). false = original behaviour",
     ),
     "strategy": (
-        '  strategy_version: "v7.4"     # v7.4 = original logic | v8.0 = Strict Per-Trigger Lock | v8.7 = HTML-backtest sync | v9.2 = Trial v9.2',
+        '  strategy_version: "v7.4"     # v7.4 = original logic | v8.0 = Strict Per-Trigger Lock | v8.7 = HTML-backtest sync | v9.2 = Trial v9.2 | v9.3 = Nexus v9.3',
         "  strictTriggerLock: true      # v8.0 only: no new FVG/IDM/OB/CHoCH while that same trigger's trade is running",
         "  enableTimeExit: true        # v9.2 only: close after maxTradeDuration bars (Pine v9.2 default false = pure swing)",
         "  enableLossHold: false       # v9.2 only: pause new entries after 2 consecutive losses (Pine v9.2 default true)",
@@ -196,6 +196,10 @@ NEW_KEYS = {
         "  hedge_max_premium: 0        # BUY (hedge) leg premium must be <= this, else the trade is skipped (0 = no limit)",
     ),
 }
+NEW_KEYS.setdefault("bot", ())
+NEW_KEYS["bot"] = tuple(NEW_KEYS["bot"]) + (
+    "  setup_alerts: true          # Nexus v9.3: Telegram alert on CHoCH direction change and READY FOR TRADE (no orders)",
+)
 NEW_KEYS["sixm"] = (
     "  strike_mode: itm_round      # itm_round (Pine: CE = spot rounded down, PE = spot rounded up to itm_step) | atm_offset",
     "  itm_step: 1000              # itm_round: round-figure step (Pine \"Round-Figure ITM Step\")",
