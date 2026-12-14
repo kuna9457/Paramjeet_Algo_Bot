@@ -190,6 +190,13 @@ class LiveBot:
         ids = [c.get("tid") or c["id"] for c in self.open_combos()]
         return ", ".join(ids) if ids else (getattr(self, "cur_tid", "") or "-")
 
+    def _notify_if_open(self, kind: str, tid: str, msg: str):
+        """TP1 / SL trail / exit alerts go out only while a real trade is open (not for closed or skipped signals)."""
+        if self.open_combos():
+            self.notify.send(msg)
+        else:
+            log.info("%s alert not sent for %s: no open trade", kind, tid)
+
     def kill_active(self) -> bool:
         return bool(self.S.safety.get("kill_switch")) or KILL_FILE.exists()
 
@@ -211,17 +218,17 @@ class LiveBot:
             if ev.kind == "ENTRY":
                 self.handle_entry(ev)
             elif ev.kind == "EXIT":
-                self.notify.send(M.exit_msg(tid, ev))
+                self._notify_if_open(ev.kind, tid, M.exit_msg(tid, ev))
                 for c in self.open_combos():
                     self._close(c, ev.reason)
             elif ev.kind == "SL_MOVE":
                 old_sl = next((c.get("sl") for c in self.open_combos() if c.get("sl") is not None), None)
-                self.notify.send(M.sl_move_msg(tid, old_sl, ev.sl, getattr(self.engine, "entryPrice", None)))
+                self._notify_if_open(ev.kind, tid, M.sl_move_msg(tid, old_sl, ev.sl, getattr(self.engine, "entryPrice", None)))
                 for c in self.open_combos():
                     c["sl"] = ev.sl
                     self.storage.upsert("combos", {"id": c["id"]}, {"sl": ev.sl})
             elif ev.kind == "TP1":
-                self.notify.send(M.tp1_msg(tid, ev, getattr(self.engine, "entryPrice", None), getattr(self.engine, "slPrice", None)))
+                self._notify_if_open(ev.kind, tid, M.tp1_msg(tid, ev, getattr(self.engine, "entryPrice", None), getattr(self.engine, "slPrice", None)))
                 for c in self.open_combos():
                     self.storage.upsert("combos", {"id": c["id"]}, {"tp1_hit": True, "tp1_at": now_ist().isoformat()})
 

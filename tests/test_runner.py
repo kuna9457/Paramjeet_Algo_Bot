@@ -95,3 +95,26 @@ def test_process_new_bars_and_strategy_exit_closes_combo(tmp_path, monkeypatch):
     bot.process_new_bars()
     assert bot.engine.bar_index == len(resample(hist, 5)) - 1     # all 75 bars of the day processed
     assert bot.last_bar_time.strftime("%H:%M") == "15:25"
+
+
+def test_strategy_alerts_only_while_trade_is_open(tmp_path, monkeypatch):
+    bot, fake = make_bot(tmp_path)
+    monkeypatch.setattr(runner_mod, "now_ist", lambda: datetime(2026, 11, 9, 10, 0, tzinfo=IST))
+    from bot.strategy.engine import NexusEngine
+    bot.engine = NexusEngine(bot.S.strategy)
+    sent = []
+    bot.notify.send = sent.append
+    later = [Event("TP1", 101, "t", 1, price=23560.0), Event("SL_MOVE", 101, "t", 1, sl=23480.0),
+             Event("EXIT", 102, "t", 1, price=23640.0, reason="TARGET")]
+
+    bot.handle_events(later)                      # trade never placed / already closed
+    assert sent == []
+    assert [e["kind"] for e in bot.storage.find("events")] == ["TP1", "SL_MOVE", "EXIT"]   # still recorded
+
+    bot.handle_events([Event("ENTRY", 100, "t", 1, "IDM", 23480.0, 23400.0, 23640.0, 23560.0, 2.0)])
+    assert bot.open_combos()
+    sent.clear()
+    bot.handle_events(later)                      # trade open: all three alerts, then the close message
+    text = "\n".join(sent)
+    assert "TP1 REACHED" in text and "STOP-LOSS TRAILED" in text and "STRATEGY EXIT" in text
+    assert not bot.open_combos()
