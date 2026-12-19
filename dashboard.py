@@ -540,6 +540,7 @@ def _push_settings():
 
 HEDGE_TITLES = {
     "strike_mode": "Strike rule (atm_premium = ATM/OTM by premium, no distance limit · atm_offset = fixed points OTM · premium_band = old rule)",
+    "tp1_book_half": "At TP1: book half quantity (both legs)",
     "sell_otm_points": "Sell strike: ATM up to this many points OTM", "hedge_otm_points": "Hedge strike: points OTM from ATM",
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
     "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",
@@ -655,6 +656,7 @@ def hedge_layout(flat, comments) -> dict:
         w("use_next_expiry_on_expiry_day")
     with c3:
         w("expiry_day_exit")
+        w("tp1_book_half")
         w("expiry_exit_time")
     st.caption("Exact dates come from the broker (use the refresh button above the tabs).")
     st.divider()

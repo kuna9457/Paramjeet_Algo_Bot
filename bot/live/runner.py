@@ -223,12 +223,14 @@ class LiveBot:
                     self._close(c, ev.reason)
             elif ev.kind == "SL_MOVE":
                 old_sl = next((c.get("sl") for c in self.open_combos() if c.get("sl") is not None), None)
-                self._notify_if_open(ev.kind, tid, M.sl_move_msg(tid, old_sl, ev.sl, getattr(self.engine, "entryPrice", None)))
+                if old_sl is None or old_sl != ev.sl:         # else already trailed (and reported) at the live TP1 touch
+                    self._notify_if_open(ev.kind, tid, M.sl_move_msg(tid, old_sl, ev.sl, getattr(self.engine, "entryPrice", None)))
                 for c in self.open_combos():
                     c["sl"] = ev.sl
                     self.storage.upsert("combos", {"id": c["id"]}, {"sl": ev.sl})
             elif ev.kind == "TP1":
-                self._notify_if_open(ev.kind, tid, M.tp1_msg(tid, ev, getattr(self.engine, "entryPrice", None), getattr(self.engine, "slPrice", None)))
+                if not any(c.get("tp1_done") for c in self.open_combos()):     # else already reported at the live touch
+                    self._notify_if_open(ev.kind, tid, M.tp1_msg(tid, ev, getattr(self.engine, "entryPrice", None), getattr(self.engine, "slPrice", None)))
                 for c in self.open_combos():
                     self.storage.upsert("combos", {"id": c["id"]}, {"tp1_hit": True, "tp1_at": now_ist().isoformat()})
 
@@ -482,12 +484,16 @@ class LiveBot:
                     d = c["direction"]
                     if d != e.activeTradeDir:
                         continue
-                    if (d == 1 and ltp <= e.slPrice) or (d == -1 and ltp >= e.slPrice):
-                        self.notify.send(f"[{c.get('tid') or c['id']}] Nifty {ltp:.2f} hit SL {e.slPrice:.2f}")
+                    sl = e.slPrice
+                    if c.get("be_sl") is not None:       # trailed to entry at the live TP1 touch, before the candle closed
+                        sl = max(sl, c["be_sl"]) if d == 1 else min(sl, c["be_sl"])
+                    if (d == 1 and ltp <= sl) or (d == -1 and ltp >= sl):
+                        self.notify.send(f"[{c.get('tid') or c['id']}] Nifty {ltp:.2f} hit SL {sl:.2f}")
                         self._close(c, "SL_TICK")
                     elif (d == 1 and ltp >= e.effective_target()) or (d == -1 and ltp <= e.effective_target()):
                         self.notify.send(f"[{c.get('tid') or c['id']}] Nifty {ltp:.2f} hit Target {e.effective_target():.2f}")
                         self._close(c, "TARGET_TICK")
+        self.book_tp1_half()
         # rupee SL / target (optional)
         sl_rs, tg_rs = float(H.get("combo_sl_rs") or 0), float(H.get("combo_target_rs") or 0)
         if (sl_rs or tg_rs) and time.time() - self.last_rs_check > 5:
@@ -501,6 +507,41 @@ class LiveBot:
                     self._close(c, "COMBO_SL_RS")
                 elif tg_rs and worst >= abs(tg_rs):
                     self._close(c, "COMBO_TARGET_RS")
+
+    def book_tp1_half(self):
+        """At TP1, once per trade: exit half the lots of both option legs, then move the SL to entry at once.
+        1 lot cannot be split -> SL trail only. The strategy engine itself is not touched."""
+        e, n = self.engine, now_ist()
+        if (not self.S.hedge.get("tp1_book_half", True) or e.activeTradeDir == 0 or e.tp1Price is None
+                or not session_open_dt(n) <= n < session_close_dt(n)):
+            return
+        todo = [c for c in self.open_combos() if c["status"] == "OPEN" and c["direction"] == e.activeTradeDir
+                and not c.get("tp1_done")]
+        if not todo:
+            return
+        hit, ltp = e.tp1Hit, None
+        if not hit and self.S.bot.get("exit_monitoring", "tick") == "tick":
+            ltp = self._nifty_ltp()
+            hit = bool(ltp) and (ltp - e.tp1Price) * e.activeTradeDir >= 0
+        if not hit:
+            return
+        self.sync_broker(force=True)         # a leg already exited by hand must not be exited again
+        for c in todo:
+            c = self.storage.find_one("combos", {"id": c["id"]}) or c
+            if c.get("status") != "OPEN":
+                continue
+            tid, upd = c.get("tid") or c["id"], {"tp1_done": True, "tp1_hit": True}
+            if not c.get("tp1_at"):
+                upd["tp1_at"] = now_ist().isoformat()
+            if not c.get("partials") and any(self.executor.half_qty(l) for l in c["legs"].values()):
+                c = self.executor.reduce_half(c, "TP1")
+                self.notify.send(M.half_booked_msg(tid, c, e.tp1Price))
+            old_sl = c.get("sl")
+            if self.S.strategy.enableBreakEven and e.entryPrice is not None:
+                upd.update(sl=e.entryPrice, be_sl=e.entryPrice)
+            self.storage.upsert("combos", {"id": c["id"]}, upd)
+            if "sl" in upd and old_sl != upd["sl"]:
+                self.notify.send(M.sl_move_msg(tid, old_sl, upd["sl"], e.entryPrice))
 
     def daily_prepare(self):
         n = now_ist()

@@ -1,6 +1,7 @@
 """Live / paper loops of the extra strategies (each runs as its own process, next to the Nexus bot):
 
-  v5   Nifty Direction V5      - NIFTY index 30m candles; entries / TP1 / exits at candle close (as the Pine script)
+  v5   Nifty Direction V5      - NIFTY index 30m candles; entries / exits at candle close (as the Pine script). TP1 is
+                                 booked on the live price (half of both legs) and the rest then has a live SL at entry
   sixm Six-Monthly 150M sell   - one option's own 150m candles; stop entry, TP1, SL and break-even checked on the
                                  option price every `poll_sec` (the Pine orders work inside the candle)
 
@@ -24,6 +25,7 @@ from ..hedge.broker_sync import LIVE_COMBO, BrokerSync, strategy_of
 from ..hedge.executor import ComboExecutor
 from ..hedge.expiry import monthly_expiries
 from ..hedge.scanner import HedgePair
+from ..services import messages as M
 from ..services.notifier import Notifier
 from ..services.storage import Storage
 from ..strategies import direction_v5 as V5
@@ -360,8 +362,10 @@ def tid_of(prefix: str, direction: int, t: str) -> str:
 
 # =====================================================================================================================
 class V5Bot(StrategyBot):
-    """Nifty Direction V5: everything happens at the close of the 30m NIFTY candle (like the Pine script)."""
+    """Nifty Direction V5: signals and exits at the close of the 30m NIFTY candle (like the Pine script), except TP1:
+    on the live touch half of both legs is booked and the SL of the rest moves to entry, checked on the live price."""
     key = "v5"
+    LIVE_SEC = 3                    # NIFTY price check while a trade is open
 
     def cfg(self) -> dict:
         return V5.cfg_of(self.S.v5)
@@ -383,8 +387,50 @@ class V5Bot(StrategyBot):
             if p["dir"] == 0 or c.get("direction") != p["dir"]:
                 self.notify(f"Restart sync: strategy is flat / opposite -> closing [{c.get('tid')}]")
                 self.close(c, "RESTART_SYNC")
-            elif p["tp1_hit"] and not c.get("partials"):
-                self.reduce(c, max(1, int(c.get("lots") or p["lots"]) // 2), "TP1 (restart sync)")
+        # a TP1 reached while the bot was down is booked by live_check once the market is open
+
+    def live_check(self, n: datetime):
+        """Live NIFTY price: TP1 -> half of both legs + SL to entry; afterwards the break-even stop of the rest."""
+        opened = [c for c in self.my_open() if c["status"] == "OPEN"]
+        if (not opened or not session_open_dt(n) <= n < session_close_dt(n)
+                or time.time() < getattr(self, "_next_live", 0)):
+            return
+        self._next_live = time.time() + self.LIVE_SEC
+        try:
+            ltp = self.data.ltp([self.inst]).get(self.inst.key)
+        except BrokerError as e:
+            self._next_live = time.time() + 15
+            self.log.warning("live price failed: %s", e)
+            return
+        if not ltp:
+            return
+        self.ltp, self.ltp_at = ltp, now_ist()
+        e = self.engine
+        for c in opened:
+            d, be = c["direction"], c.get("be_sl")
+            if be is not None:
+                if (ltp - be) * d <= 0:
+                    self.notify(f"[{c.get('tid') or c['id']}] NIFTY {ltp:.2f} hit SL {be:.2f} (entry)")
+                    self.close(c, "COST")
+            elif d == e.pos_side and (e.tp1_hit or (ltp - e.active_tp) * d >= 0):
+                self.book_tp1(c)
+
+    def book_tp1(self, c: dict):
+        """Once per trade: exit half the lots of both legs, then SL to entry. The strategy engine is not touched."""
+        if not session_open_dt(now_ist()) <= now_ist() < session_close_dt(now_ist()):
+            return                                                 # no orders after hours: live_check does it next session
+        self.sync_broker(force=True)                               # a leg already exited by hand is not exited again
+        c = self.storage.find_one("combos", {"id": c["id"]}) or c
+        if c.get("status") != "OPEN" or c.get("be_sl") is not None:
+            return
+        e, tid = self.engine, c.get("tid") or c["id"]
+        if not c.get("partials") and any(self.executor.half_qty(x) for x in c["legs"].values()):
+            c = self.executor.reduce_half(c, "TP1")
+            self.notify(M.half_booked_msg(tid, c, c.get("tp1")))
+        old_sl, entry = c.get("sl"), e.entry_px if e.entry_px is not None else c["nifty_entry"]
+        self.storage.upsert("combos", {"id": c["id"]}, {"tp1_hit": True, "tp1_at": now_ist().isoformat(),
+                                                        "sl": entry, "be_sl": entry})
+        self.notify(M.sl_move_msg(tid, old_sl, entry, entry))
 
     def status_extra(self) -> dict:
         e = getattr(self, "engine", None)
@@ -405,6 +451,7 @@ class V5Bot(StrategyBot):
                           b.open, b.high, b.low, b.close, self.engine.pos_side, [x.kind for x in events])
             for ev in events:
                 self.handle(ev)
+        self.live_check(n)
 
     def handle(self, ev):
         tid = tid_of("V5", ev.direction, self.engine.entry_time or ev.time)
@@ -412,12 +459,13 @@ class V5Bot(StrategyBot):
         if ev.kind == "ENTRY":
             self.entry(ev, tid)
         elif ev.kind == "TP1":
-            self.notify(f"🎯 [{tid}] TP1 reached (NIFTY {ev.price:.2f}). Booking half; SL moved to entry {ev.sl:.2f}")
-            for c in self.my_open():
-                self.reduce(c, max(1, int(c.get("lots") or ev.lots) // 2), "TP1")
+            for c in self.my_open():                               # normally already booked at the live touch
+                self.book_tp1(c)
         elif ev.kind == "EXIT":
-            self.notify(f"🚪 [{tid}] EXIT {ev.reason} at NIFTY {ev.price:.2f}")
-            for c in self.my_open():
+            opened = self.my_open()
+            if opened:                                             # else already closed at the live SL, or never traded
+                self.notify(f"🚪 [{tid}] EXIT {ev.reason} at NIFTY {ev.price:.2f}")
+            for c in opened:
                 self.close(c, ev.reason)
 
     def entry(self, ev, tid: str):

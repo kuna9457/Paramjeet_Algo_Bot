@@ -71,6 +71,7 @@ SECTION_TITLES = {"bot": "Bot & chart", "brokers": "Brokers & orders", "hedge": 
 
 HEDGE_TITLES = {
     "strike_mode": "Strike rule (atm_premium = ATM/OTM by premium, no distance limit · atm_offset = fixed points OTM · premium_band = old rule)",
+    "tp1_book_half": "At TP1: book half quantity (both legs)",
     "sell_otm_points": "Sell strike: ATM up to this many points OTM", "hedge_otm_points": "Hedge strike: points OTM from ATM",
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
     "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",

@@ -1,6 +1,8 @@
 """Paper flow of the Direction V5 and Six-Monthly bots with a fake broker; Nexus never sees their combos."""
 from datetime import date, datetime
 
+import pytest
+
 import bot.live.strategy_bots as sb
 from bot.brokers.paper import PaperBroker
 from bot.config import load_settings
@@ -54,7 +56,7 @@ def test_v5_entry_tp1_exit_on_its_own_combo(tmp_path, monkeypatch):
     bot.handle(V5Event("TP1", 52, NOW.isoformat(), 1, 26100.9, 26010.0, 26100.9, lots=4))
     c = bot.storage.find_one("combos", {"id": c["id"]})
     leg = c["legs"]["paper-upstox"]
-    assert leg["sell"]["exit_qty"] == 2 * 75 and leg["buy"].get("exit_qty", 0) == 0 and c["status"] == "OPEN"
+    assert leg["sell"]["exit_qty"] == leg["buy"]["exit_qty"] == 2 * 75 and c["status"] == "OPEN"     # both legs
     bot.handle(V5Event("TP1", 52, NOW.isoformat(), 1, 26100.9, 26010.0, 26100.9, lots=4))     # never twice
     assert bot.storage.find_one("combos", {"id": c["id"]})["legs"]["paper-upstox"]["sell"]["exit_qty"] == 150
 
@@ -62,6 +64,49 @@ def test_v5_entry_tp1_exit_on_its_own_combo(tmp_path, monkeypatch):
     c = bot.storage.find_one("combos", {"id": c["id"]})
     assert c["status"] == "CLOSED" and c["exit_reason"] == "COST"
     assert c["legs"]["paper-upstox"]["sell"]["exit_qty"] == 300
+
+
+@pytest.mark.parametrize("d", [1, -1])
+def test_v5_live_tp1_books_half_of_both_legs_then_live_break_even(tmp_path, monkeypatch, d):
+    from bot.strategies import direction_v5 as V5
+    bot, fake = make(sb.V5Bot, tmp_path, monkeypatch)
+    sent = []
+    bot.notifier.send = sent.append
+    bot.LIVE_SEC = 0
+    bot.inst = fake.signal_instrument("NIFTY_SPOT")
+    monkeypatch.setattr(bot, "new_closed_bars", lambda inst: [])
+    e = bot.engine = V5.DirectionV5Engine(bot.cfg())
+    entry, tp, sl = 26010.0, 26010.0 + 90.9 * d, 26010.0 - 72.7 * d
+    e.pos_side, e.entry_px, e.active_tp, e.active_sl, e.entry_time = d, entry, tp, sl, NOW.isoformat()
+    bot.handle(V5Event("ENTRY", 50, NOW.isoformat(), d, entry, sl, tp, lots=4, plan=V5.strike_plan(d, entry, NOW, bot.cfg())))
+    get = lambda: bot.storage.find("combos")[0]     # noqa: E731
+    fake.spot = entry - 5 * d
+    bot.step(NOW)
+    fake.spot = entry + 90 * d
+    bot.step(NOW)
+    assert get()["status"] == "OPEN" and not get().get("partials")        # no live SL before TP1, TP1 not touched yet
+    fake.spot = entry + 91 * d
+    monkeypatch.setattr(sb, "now_ist", lambda: NOW.replace(hour=15, minute=31))
+    bot.step(NOW.replace(hour=15, minute=31))
+    assert not get().get("partials")                                      # market closed: no orders
+    monkeypatch.setattr(sb, "now_ist", lambda: NOW)
+    for _ in range(3):
+        bot.step(NOW)
+    leg = get()["legs"]["paper-upstox"]
+    assert leg["sell"]["exit_qty"] == leg["buy"]["exit_qty"] == 150 and get()["sl"] == entry
+    assert sum("HALF QUANTITY BOOKED" in m for m in sent) == sum("STOP-LOSS TRAILED" in m for m in sent) == 1
+    assert not e.tp1_hit and e.active_sl == sl                            # strategy engine untouched
+    bot.handle(V5Event("TP1", 52, NOW.isoformat(), d, tp, entry, tp, lots=4))
+    assert get()["legs"]["paper-upstox"]["sell"]["exit_qty"] == 150       # candle close: nothing twice
+    fake.spot = entry - 1 * d
+    bot.step(NOW)
+    c = get()
+    assert c["status"] == "CLOSED" and c["exit_reason"] == "COST"
+    leg = c["legs"]["paper-upstox"]
+    assert leg["sell"]["exit_qty"] == leg["buy"]["exit_qty"] == 300
+    n = len(sent)
+    bot.handle(V5Event("EXIT", 54, NOW.isoformat(), d, entry, reason="COST", lots=4))
+    assert len(sent) == n                                                 # no late message for a closed trade
 
 
 def test_sixm_contract_pick_and_price_triggers(tmp_path, monkeypatch):

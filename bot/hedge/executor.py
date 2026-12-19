@@ -377,6 +377,61 @@ class ComboExecutor:
         self.storage.upsert("combos", {"id": combo["id"]}, combo)
         return combo
 
+    # ------------------------------------------------------------------ half exit of BOTH legs (TP1 of Nexus)
+    @staticmethod
+    def half_qty(leg: dict) -> int:
+        """Half of the open lots in quantity, rounded down to whole lots. 0 = cannot be split (1 lot) / not open."""
+        if leg.get("status") not in ("OPEN", "OPEN_PARTIAL") or leg.get("pending"):
+            return 0
+        lot = int(leg["sell"].get("lot_size", 1) or 1)
+        return min(remaining(leg["sell"]), remaining(leg["buy"])) // lot // 2 * lot
+
+    def _half_on_broker(self, name, broker, combo: dict, leg: dict):
+        qty = self.half_qty(leg)
+        if qty <= 0:
+            return
+        held = self._held(name, broker, combo) or {}
+        for side in ("sell", "buy"):
+            if held.get(leg[side]["key"], remaining(leg[side])) < remaining(leg[side]):
+                leg["msg"] = (leg.get("msg") or "")[-300:] + " TP1 half not booked: broker holds less than expected;"
+                return
+        s, b = leg["sell"], leg["buy"]
+        f = self._fill(broker, Instrument(s["key"], s["symbol"], None, None, "", s.get("lot_size", 1)), "BUY", qty)
+        book_exit(s, f.filled, f.avg, f.order_ids)
+        self._add_pending(leg, "sell", "exit", f)
+        # the hedge is reduced only by what was really bought back: the short is never left without its hedge
+        sold = Fill()
+        if f.filled > 0:
+            sold = self._fill(broker, Instrument(b["key"], b["symbol"], None, None, "", b.get("lot_size", 1)), "SELL",
+                              f.filled)
+            book_exit(b, sold.filled, sold.avg, sold.order_ids)
+            self._add_pending(leg, "buy", "exit", sold)
+        leg["half"] = {"want": qty, "sell": f.filled, "sell_px": f.avg, "buy": sold.filled, "buy_px": sold.avg}
+        leg["msg"] = (leg.get("msg") or "")[-300:] + f" TP1: booked {f.filled}/{qty} sold qty, {sold.filled}/{qty} hedge qty;"
+
+    def _half_thread(self, name, broker, combo, leg):
+        try:
+            self._half_on_broker(name, broker, combo, leg)
+        except Exception as e:  # noqa - the rest stays managed by the normal SL / target exit
+            log.exception("%s half exit failed", name)
+            leg["msg"] = (leg.get("msg") or "")[-300:] + f" TP1 half exit error: {e};"
+
+    def reduce_half(self, combo: dict, reason: str) -> dict:
+        """Exit half of the lots on both legs at every broker (short first). Tried once per trade."""
+        combo.setdefault("partials", []).append({"at": now_ist().isoformat(), "reason": reason, "legs": "both"})
+        self.storage.upsert("combos", {"id": combo["id"]}, combo)     # saved first: a restart must not book twice
+        threads = []
+        for name, leg in combo["legs"].items():
+            if self.brokers.get(name) is None:
+                continue
+            t = threading.Thread(target=self._half_thread, args=(name, self.brokers[name], combo, leg))
+            threads.append(t)
+            t.start()
+        for t in threads:
+            t.join()
+        self.storage.upsert("combos", {"id": combo["id"]}, combo)
+        return combo
+
     # ------------------------------------------------------------------ live P&L (for rupee SL/target)
     def combo_mtm(self, combo: dict, data_broker, prices: Dict[str, float] = None) -> Dict[str, float]:
         """prices: optional {instrument key: LTP} already fetched (low_api_mode) - used when it has both legs."""

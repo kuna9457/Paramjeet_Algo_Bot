@@ -200,6 +200,9 @@ NEW_KEYS.setdefault("bot", ())
 NEW_KEYS["bot"] = tuple(NEW_KEYS["bot"]) + (
     "  setup_alerts: true          # Nexus v9.3: Telegram alert on CHoCH direction change and READY FOR TRADE (no orders)",
 )
+NEW_KEYS["hedge"] += (
+    "  tp1_book_half: true         # Nexus: at TP1 exit half the lots of BOTH legs, rest runs with SL at entry (needs 2+ lots). false = only trail the SL",
+)
 NEW_KEYS["sixm"] = (
     "  strike_mode: itm_round      # itm_round (Pine: CE = spot rounded down, PE = spot rounded up to itm_step) | atm_offset",
     "  itm_step: 1000              # itm_round: round-figure step (Pine \"Round-Figure ITM Step\")",

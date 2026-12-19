@@ -80,6 +80,25 @@ def tp1_msg(tid: str, ev, entry: Optional[float], sl_now: Optional[float]) -> st
             f"Stop-loss trailed to entry {_f(entry)} (break-even) now.")
 
 
+def half_booked_msg(tid: str, combo: dict, tp1: Optional[float]) -> str:
+    legs, ok = combo.get("legs") or {}, True
+    lines = []
+    for name, leg in legs.items():
+        h = leg.get("half")
+        if not h:
+            ok = ok and leg.get("status") == "CLOSED"
+            lines.append(f"{name}: not booked. {(leg.get('msg') or '').strip()}")
+            continue
+        ok = ok and h["sell"] == h["want"] == h["buy"]
+        b, s = leg["buy"], leg["sell"]
+        lines += [f"{name}:",
+                  f"  SELL {s.get('symbol', '-')}: bought back {h['sell']}/{h['want']} @ {_f(h['sell_px'])}",
+                  f"  BUY  {b.get('symbol', '-')}: sold {h['buy']}/{h['want']} @ {_f(h['buy_px'])}",
+                  f"  Still open: SELL {s['qty'] - s.get('exit_qty', 0)} | BUY {b['qty'] - b.get('exit_qty', 0)}"]
+    head = "💰 TP1 - HALF QUANTITY BOOKED" if ok else "🚨 TP1 - HALF BOOKING INCOMPLETE, CHECK BROKER"
+    return "\n".join([f"{head}  [{tid}]  (Nifty TP1 {_f(tp1)})"] + lines)
+
+
 def sl_move_msg(tid: str, old_sl: Optional[float], new_sl: Optional[float], entry: Optional[float]) -> str:
     return (f"🛡 STOP-LOSS TRAILED  [{tid}]\nSL moved {_f(old_sl)}  ->  {_f(new_sl)}"
             + (" (entry = break-even)" if entry is not None and new_sl == entry else ""))

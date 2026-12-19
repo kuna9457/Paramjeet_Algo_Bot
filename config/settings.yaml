@@ -65,6 +65,7 @@ hedge:
   max_rescan_sec: 60          # no pair in range for this long -> skip trade + alert
   expiry_day_exit: true       # square off open combos on the expiry day of their contracts
   expiry_exit_time: "15:15"   # EOD exit time on expiry day
+  tp1_book_half: true         # Nexus: at TP1 exit half the lots of BOTH legs, rest runs with SL at entry (needs 2+ lots). false = only trail the SL
   combo_sl_rs: 0              # 0 = OFF. Extra rupee stop-loss on combined combo P&L (per broker)
   combo_target_rs: 0          # 0 = OFF. Extra rupee target on combined combo P&L (per broker)
 
