@@ -1242,6 +1242,17 @@ class NexusEngine:
         self._open_trade = TradeRecord(d, trig, self.bar_index, tstr, entry, sl, target, self.tp1Price, rr)
         events.append(Event("ENTRY", self.bar_index, tstr, d, trig, entry, sl, target, self.tp1Price, rr))
 
+    def adopt(self, d, trig, entry, sl, target, tp1, tp1_hit, tstr):
+        """Restart only: take over a trade that was really placed, when the history replay did not rebuild it.
+        Exits are then managed by the normal rules. Signal logic is not involved."""
+        self.activeTradeDir, self.activeTradeTrigger = d, trig
+        self.entryPrice, self.slPrice, self.targetPrice, self.tp1Price = entry, sl, target, tp1
+        self.initialRiskPoints = abs(tp1 - entry) / self.s.tp1RrMultiple
+        self.currentTradeRr = abs(target - entry) / self.initialRiskPoints if self.initialRiskPoints else 0.0
+        self.tp1Hit, self.tp1HitBarIndex = bool(tp1_hit), (self.bar_index if tp1_hit else -100)
+        self.lastSignalBarIndex = self.bar_index
+        self._open_trade = TradeRecord(d, trig, self.bar_index, tstr, entry, sl, target, tp1, self.currentTradeRr)
+
     def _close_record(self, bi, tstr, exit_price, reason, net_r, pnl):
         t = self._open_trade
         if t is None:

@@ -146,10 +146,18 @@ class LiveBot:
         log.info("Warm-up: downloading ~%d days of 1m candles ...", cal_days)
         m1 = self.data.candles_1m(self.signal_inst, start, n)
         bars = closed_only(resample(m1, self.tf), self.tf, n)[-bars_needed:]
+        held, adopted = self._held_trade(), False
         for b in bars:
             self.engine.on_bar(b)  # events ignored: history
+            if held and b.time == datetime.fromisoformat(held["signal_time"]):
+                self._adopt(held, replay=True)     # the candles after it decide whether it has since exited
+                adopted = True
             self._remember(b)
         self.last_bar_time = bars[-1].time if bars else None
+        if held and not adopted:
+            self._adopt(held, replay=False)
+        if held:
+            self._keep(held)
         st = self.engine.stats()
         pos = self.engine.position()
         ver = self.S.strategy.strategy_version
@@ -160,6 +168,46 @@ class LiveBot:
                          f" | Strategy position: {pos['dir']}\nBacktest stats: {st}"
                          + self._open_lines("\n\nOpen positions carried over:"))
         self.save_chart()
+
+    # ------------------------------------------------------------------ trade carried over a restart
+    def _held_trade(self) -> Optional[dict]:
+        """The newest open trade of this mode that the rebuilt strategy must keep managing. Includes one that a
+        restart tried to close and could not (nothing exited)."""
+        out = []
+        for c in self.open_combos():
+            if c.get("mode") != self.mode or not all(c.get(k) for k in ("signal_time", "nifty_entry", "sl", "target", "tp1")):
+                continue
+            untouched = all(not (l.get(s) or {}).get("exit_qty") for l in c["legs"].values() for s in ("buy", "sell")) \
+                and not any(l.get("pending") for l in c["legs"].values())
+            if c["status"] == "OPEN" or (c["status"] == "CLOSE_FAILED" and c.get("exit_reason") == "RESTART_SYNC" and untouched):
+                out.append(c)
+        return max(out, key=lambda c: str(c.get("opened_at"))) if out else None
+
+    def _adopt(self, c: dict, replay: bool):
+        d, entry, tp1 = c["direction"], c["nifty_entry"], c["tp1"]
+        hit = bool(c.get("tp1_hit"))
+        if replay:      # from the signal candle: the original stop, and TP1 is found again by the replay
+            sl = entry - d * abs(tp1 - entry) / self.S.strategy.tp1RrMultiple if hit else c["sl"]
+            hit = False
+        else:
+            sl = c["sl"]
+        self.engine.adopt(d, c.get("trigger") or "", entry, sl, c["target"], tp1, hit, c["signal_time"])
+
+    def _keep(self, c: dict):
+        """After warm-up: if the strategy still holds the trade, undo a failed restart close and carry the SL."""
+        e = self.engine
+        if e.activeTradeDir != c["direction"]:
+            log.info("Carried trade %s exited while the bot was not running", c.get("tid"))
+            return
+        upd = {}
+        if c["status"] == "CLOSE_FAILED":
+            legs = {n: {**l, "status": "OPEN", "msg": ""} for n, l in c["legs"].items()}
+            upd = {"status": "OPEN", "legs": legs, "exit_reason": "", "closed_at": None, "pnl": {}}
+        if e.tp1Hit and self.S.strategy.enableBreakEven and c.get("sl") != e.slPrice:
+            upd["sl"] = e.slPrice
+        if upd:
+            self.storage.upsert("combos", {"id": c["id"]}, upd)
+        self.notify.send(f"Restart sync: keeping [{c.get('tid') or c['id']}] | SL {e.slPrice:.2f} | Tgt {e.targetPrice:.2f}")
 
     def sync_positions(self):
         open_combos = self.open_combos()
