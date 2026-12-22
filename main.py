@@ -49,9 +49,9 @@ def cmd_run(S, args):
     if mode not in ("paper", "live"):
         sys.exit("mode must be paper or live for `run`")
     if mode == "live":
-        print("LIVE MODE: real orders will be placed on", S.brokers.enabled)
+        print("LIVE MODE: real orders will be placed on", S.brokers.get("nexus_brokers") or S.brokers.enabled)
     st = storage_from(S)
-    nt = Notifier(S.alerts.get("telegram_enabled", True), env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
+    nt = Notifier.for_strategy(S.alerts.get("telegram_enabled", True), "nexus")
     bot = LiveBot(S, st, nt, mode)
     import os
     import signal
@@ -88,7 +88,7 @@ def cmd_run_strategy(S, args, strategy, mode):
     except Exception as e:  # noqa
         logging.getLogger("main").warning("settings migration skipped: %s", e)
     st = storage_from(S)
-    nt = Notifier(S.alerts.get("telegram_enabled", True), env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
+    nt = Notifier.for_strategy(S.alerts.get("telegram_enabled", True), strategy)
     bot = BOTS[strategy](S, st, nt, mode)
 
     def _sig(*_):

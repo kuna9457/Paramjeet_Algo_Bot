@@ -149,3 +149,23 @@ def test_site_does_not_leak_files(api):
     assert c.get("/api/unknown").status_code == 404
     for u in ("/..%2f..%2fnexus_smc_bot/.env", "/%2e%2e/%2e%2e/nexus_smc_bot/.env"):
         assert "MONGO_URI" not in c.get(u).text
+
+
+def test_strategy_setup_saves_broker_and_telegram(api, tmp_path, monkeypatch):
+    from api import main
+    c, _ = api
+    monkeypatch.setattr(main, "ROOT", tmp_path)
+    monkeypatch.setattr(main, "load_settings", lambda: __import__("bot.config").config.load_settings(tmp_path / "settings.yaml"))
+    monkeypatch.setattr(main, "_push", lambda: None)
+    for k in ("TELEGRAM_BOT_TOKEN_V5", "TELEGRAM_CHAT_ID_V5"):
+        monkeypatch.setenv(k, "")
+    assert c.get("/api/strategy-setup").status_code == 401
+    assert login(c).status_code == 200
+    token = "123456789:" + "A" * 35
+    r = c.put("/api/strategy-setup/v5", json={"brokers": ["zerodha"], "token": token, "chat_id": "-100123"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["uses"] == ["zerodha"] and r.json()["telegram"]["own"] and token not in r.text
+    assert token in (tmp_path / ".env").read_text()
+    assert c.put("/api/strategy-setup/v5", json={"token": "bad"}, headers=H).status_code == 400
+    r = c.put("/api/strategy-setup/v5", json={"use_common": True, "brokers": []}, headers=H)
+    assert not r.json()["telegram"]["own"] and token not in (tmp_path / ".env").read_text()

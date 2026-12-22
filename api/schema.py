@@ -64,7 +64,8 @@ CHOICES = {
     "strategy.subMinTargetAction": ["Extend to Min R:R", "Skip Trade"],
 }
 
-MULTI = {"brokers.enabled": ["upstox", "zerodha"]}
+MULTI = {k: ["upstox", "zerodha"] for k in ("brokers.enabled", "brokers.nexus_brokers", "brokers.v5_brokers",
+                                            "brokers.sixm_brokers")}
 
 SECTION_TITLES = {"bot": "Bot & chart", "brokers": "Brokers & orders", "hedge": "Options hedge",
                   "safety": "Safety", "alerts": "Alerts", "storage": "Storage", "strategy": "Strategy (Pine inputs)"}
@@ -72,6 +73,9 @@ SECTION_TITLES = {"bot": "Bot & chart", "brokers": "Brokers & orders", "hedge": 
 HEDGE_TITLES = {
     "strike_mode": "Strike rule (atm_premium = ATM/OTM by premium, no distance limit · atm_offset = fixed points OTM · premium_band = old rule)",
     "tp1_book_half": "At TP1: book half quantity (both legs)",
+    "nexus_brokers": "Nexus orders go to (none ticked = all enabled)",
+    "v5_brokers": "Direction V5 orders go to (none ticked = all enabled)",
+    "sixm_brokers": "Six-Monthly orders go to (none ticked = all enabled)",
     "sell_otm_points": "Sell strike: ATM up to this many points OTM", "hedge_otm_points": "Hedge strike: points OTM from ATM",
     "atm_sell_min_premium": "Sell leg MIN premium", "atm_sell_max_premium": "Sell leg MAX premium",
     "hedge_min_premium": "Buy leg MIN premium", "hedge_max_premium": "Buy leg MAX premium",

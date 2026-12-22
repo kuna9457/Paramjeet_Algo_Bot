@@ -22,6 +22,9 @@ bot:
 brokers:
   enabled: [upstox, zerodha]  # any of: upstox, zerodha  (orders mirrored on all enabled)
   data_source: upstox         # broker used for candles, LTP and option chain
+  nexus_brokers: []           # brokers for Nexus orders, e.g. [zerodha]. [] = every broker in `enabled`
+  v5_brokers: []              # brokers for Direction V5 orders. [] = every broker in `enabled`
+  sixm_brokers: []            # brokers for Six-Monthly orders. [] = every broker in `enabled`
   lots:                       # qty = lots x exchange lot size (NIFTY 65 now -> 2 lots = 130)
     upstox: 2
     zerodha: 2

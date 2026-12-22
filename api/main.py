@@ -17,6 +17,9 @@ from bot.data.candle import now_ist
 from bot.services.tokens import save_token
 from bot.ui import charts, process, settings_io, signal_view
 
+from bot.live import brokers_for
+from bot.services.notifier import Notifier
+
 from . import auth, data, schema
 
 load_settings()                                    # also loads .env
@@ -368,6 +371,79 @@ def brokers(role: str = Depends(auth.user)):
                     "data_source": s.brokers.data_source == n, "login_url": url, "lots": (s.brokers.lots or {}).get(n),
                     "keys": {f: {"set": bool(env(f)), "hint": _hint(f)} for f in KEY_FIELDS[n]}})
     return out
+
+
+# ---------------------------------------------------------------- per strategy: broker(s) and Telegram bot
+def _strategy_setup(k: str) -> dict:
+    s, u = load_settings(), k.upper()
+    token, chat = env(f"TELEGRAM_BOT_TOKEN_{u}"), env(f"TELEGRAM_CHAT_ID_{u}")
+    return {"key": k, "label": schema.STRATEGY_LABELS[k], "brokers": list(s.brokers.get(f"{k}_brokers") or []),
+            "uses": brokers_for.chosen(s.brokers, k), "telegram": {"own": bool(token and chat), "chat_id": chat,
+                                                                  "token_set": bool(token)}}
+
+
+@app.get("/api/strategy-setup", dependencies=BROKER)
+def strategy_setup():
+    return [_strategy_setup(k) for k in process.STRATEGIES]
+
+
+class Setup(BaseModel):
+    brokers: list | None = None
+    token: str = ""
+    chat_id: str = ""
+    use_common: bool = False
+
+
+@app.put("/api/strategy-setup/{k}", dependencies=BROKER)
+def strategy_setup_save(k: str, b: Setup):
+    """Brokers go to settings.yaml, the Telegram token and chat id to the server .env. Empty = keep the saved value."""
+    import os
+    import re
+    from dotenv import set_key, unset_key
+    _strategy(k)
+    token, chat, u = b.token.strip(), b.chat_id.strip(), k.upper()
+    if token and not re.fullmatch(r"\d{5,20}:[A-Za-z0-9_\-]{20,100}", token):
+        raise ValueError("That is not a Telegram bot token (BotFather gives one like 123456:ABC...)")
+    if chat and not re.fullmatch(r"-?\d{3,20}|@[A-Za-z0-9_]{5,64}", chat):
+        raise ValueError("Chat id must be a number (groups start with -) or @channelname")
+    if b.brokers is not None:
+        if any(x not in BROKERS for x in b.brokers):
+            raise ValueError("Unknown broker")
+        new = [x for x in BROKERS if x in b.brokers]
+        if new != list(load_settings().brokers.get(f"{k}_brokers") or []):
+            settings_io.ensure_new_keys(DEFAULT_SETTINGS)      # settings saved before this option existed
+            settings_io.save({("brokers", f"{k}_brokers"): new})
+            _push()
+    envp = ROOT / ".env"
+    if (token or chat or b.use_common) and not envp.exists():
+        envp.touch(mode=0o600)
+    for name, v in ((f"TELEGRAM_BOT_TOKEN_{u}", token), (f"TELEGRAM_CHAT_ID_{u}", chat)):
+        if b.use_common:
+            unset_key(str(envp), name)
+            os.environ.pop(name, None)
+        elif v:
+            set_key(str(envp), name, v, quote_mode="never")
+            os.environ[name] = v
+    data.clear_cache()
+    return _strategy_setup(k)
+
+
+@app.post("/api/strategy-setup/{k}/test", dependencies=BROKER)
+def strategy_setup_test(k: str):
+    import requests
+    _strategy(k)
+    n = Notifier.for_strategy(True, k)
+    if not n.enabled:
+        raise HTTPException(400, "No Telegram bot saved")
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{n.token}/sendMessage", timeout=10,
+                          json={"chat_id": n.chat_id, "text": f"✅ Test: {schema.STRATEGY_LABELS[k]} alerts come here."})
+        body = r.json()
+    except Exception:  # noqa - the error text would contain the token
+        raise HTTPException(400, "Could not reach Telegram")
+    if not body.get("ok"):
+        raise HTTPException(400, f"Telegram refused: {body.get('description', 'unknown error')}")
+    return {"text": "Test message sent"}
 
 
 class Tok(BaseModel):

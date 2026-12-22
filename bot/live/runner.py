@@ -31,6 +31,7 @@ from ..services.notifier import Notifier
 from ..services.storage import Storage
 from ..services.tokens import get_token
 from ..strategy.engine import Event, NexusEngine
+from . import brokers_for
 from ..ui.signal_view import active_between, closed_on
 
 log = logging.getLogger("runner")
@@ -109,7 +110,7 @@ class LiveBot:
 
     # ------------------------------------------------------------------ setup
     def connect(self):
-        names = list(self.S.brokers.enabled or [])
+        entry, names = brokers_for.needed(self.S.brokers, self.storage, "nexus", self.mode)
         ds = self.S.brokers.data_source
         built: Dict[str, Broker] = {}
         needed = set(names + [ds]) if self.mode == "live" else {ds}   # paper only needs the data broker
@@ -124,6 +125,7 @@ class LiveBot:
         else:
             self.exec_brokers = {f"paper-{n}": PaperBroker(self.data, n) for n in names}
         self.executor = ComboExecutor(self.exec_brokers, self.S.brokers, self.storage, self.notify)
+        self.executor.entry_names = [n if self.mode == "live" else f"paper-{n}" for n in entry]
         self.signal_inst = self.data.signal_instrument(self.S.bot.signal_symbol)
         try:   # real exchange expiries, so the dashboard can let the client pick an exact one
             save_expiry_list(self.storage, self.S.bot.signal_symbol, self.data.option_expiries())
@@ -433,7 +435,9 @@ class LiveBot:
         from ..brokers.base import Instrument
         insts, seen = [self.signal_inst], {self.signal_inst.key}
         for c in self.open_combos():
-            for leg in (c.get("legs") or {}).values():
+            for name, leg in (c.get("legs") or {}).items():
+                if not (name.startswith("paper-") or name == self.S.brokers.data_source):
+                    continue                                   # another broker's codes: it is asked for its own prices
                 for side in ("buy", "sell"):
                     d = leg.get(side) or {}
                     if d.get("key") and d["key"] not in seen:

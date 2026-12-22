@@ -34,6 +34,7 @@ class ComboExecutor:
         self.cfg = bcfg
         self.storage = storage
         self.notifier = notifier
+        self.entry_names = None                 # brokers new trades go to (None = all); exits always use every broker
 
     # ------------------------------------------------------------------ order filling
     def _fill(self, broker, inst: Instrument, side: str, qty: int, exiting: bool = False) -> Fill:
@@ -259,6 +260,8 @@ class ComboExecutor:
         results: Dict[str, dict] = {}
         threads = []
         for name, br in self.brokers.items():
+            if self.entry_names is not None and name not in self.entry_names:
+                continue
             t = threading.Thread(target=self._open_thread, args=(name, br, combo, expiry, results))
             threads.append(t)
             t.start()

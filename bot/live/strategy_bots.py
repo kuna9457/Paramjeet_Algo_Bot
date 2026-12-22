@@ -30,6 +30,7 @@ from ..services.notifier import Notifier
 from ..services.storage import Storage
 from ..strategies import direction_v5 as V5
 from ..strategies.sixm150 import DEFAULTS as SIXM_DEFAULTS, SixMonthEngine
+from . import brokers_for
 from .runner import KILL_FILE, build_broker
 
 
@@ -115,7 +116,7 @@ class StrategyBot:
 
     # ------------------------------------------------------------------ brokers
     def connect(self):
-        names = list(self.S.brokers.enabled or [])
+        entry, names = brokers_for.needed(self.S.brokers, self.storage, self.key, self.mode)
         ds = self.S.brokers.data_source
         built = {}
         for n in (set(names + [ds]) if self.mode == "live" else {ds}):
@@ -127,6 +128,7 @@ class StrategyBot:
         self.exec_brokers = ({n: built[n] for n in names} if self.mode == "live"
                              else {f"paper-{n}": PaperBroker(self.data, n) for n in names})
         self.executor = ComboExecutor(self.exec_brokers, self.S.brokers, self.storage, self.notifier)
+        self.executor.entry_names = [n if self.mode == "live" else f"paper-{n}" for n in entry]
         self.log.info("%s connected | data %s | execution %s | mode %s", LABELS[self.key], ds, list(self.exec_brokers),
                       self.mode)
 

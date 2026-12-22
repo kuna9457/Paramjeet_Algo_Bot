@@ -93,7 +93,8 @@ CHOICES = {
     "strategy.slFixedPreset": ["70 Points", "80 Points", "90 Points"],
     "strategy.subMinTargetAction": ["Extend to Min R:R", "Skip Trade"],
 }
-MULTI = {"brokers.enabled": ["upstox", "zerodha"]}
+MULTI = {k: ["upstox", "zerodha"] for k in ("brokers.enabled", "brokers.nexus_brokers", "brokers.v5_brokers",
+                                            "brokers.sixm_brokers")}
 SECTION_TITLES = {"bot": "Bot & chart", "brokers": "Brokers & orders", "hedge": "Options hedge",
                   "safety": "Safety", "alerts": "Alerts", "storage": "Storage", "strategy": "Strategy (Pine inputs)"}
 

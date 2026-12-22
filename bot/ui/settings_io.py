@@ -203,6 +203,11 @@ NEW_KEYS["bot"] = tuple(NEW_KEYS["bot"]) + (
 NEW_KEYS["hedge"] += (
     "  tp1_book_half: true         # Nexus: at TP1 exit half the lots of BOTH legs, rest runs with SL at entry (needs 2+ lots). false = only trail the SL",
 )
+NEW_KEYS["brokers"] = NEW_KEYS.get("brokers", ()) + (
+    "  nexus_brokers: []           # brokers for Nexus orders, e.g. [zerodha]. [] = every broker in `enabled`",
+    "  v5_brokers: []              # brokers for Direction V5 orders. [] = every broker in `enabled`",
+    "  sixm_brokers: []            # brokers for Six-Monthly orders. [] = every broker in `enabled`",
+)
 NEW_KEYS["sixm"] = (
     "  strike_mode: itm_round      # itm_round (Pine: CE = spot rounded down, PE = spot rounded up to itm_step) | atm_offset",
     "  itm_step: 1000              # itm_round: round-figure step (Pine \"Round-Figure ITM Step\")",
