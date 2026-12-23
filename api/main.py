@@ -526,6 +526,9 @@ def broker_test(name: str):
     try:
         b = _broker(name)
         b.connect()
+        feed = load_settings().brokers.data_source
+        if name != feed:                  # order-only broker: asking it for a price needs a paid data plan
+            return {"text": f"Connected. Used for orders only; prices come from {feed}."}
         inst = b.signal_instrument("NIFTY_SPOT")
         return {"text": f"Connected. NIFTY {b.ltp([inst]).get(inst.key)}"}
     except HTTPException:

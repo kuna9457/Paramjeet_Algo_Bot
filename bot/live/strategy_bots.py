@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
 
 from ..brokers.base import BrokerError, Instrument, OptionQuote
+from ..brokers.feed_priced import FeedPriced
 from ..brokers.paper import PaperBroker
 from ..config import ROOT, Settings
 from ..data.candle import bucket_bounds, closed_only, now_ist, resample, session_close_dt, session_open_dt, to_ist
@@ -125,7 +126,7 @@ class StrategyBot:
             b.load_instruments()
             built[n] = b
         self.data = built[ds]
-        self.exec_brokers = ({n: built[n] for n in names} if self.mode == "live"
+        self.exec_brokers = ({n: built[n] if n == ds else FeedPriced(built[n], built[ds]) for n in names} if self.mode == "live"
                              else {f"paper-{n}": PaperBroker(self.data, n) for n in names})
         self.executor = ComboExecutor(self.exec_brokers, self.S.brokers, self.storage, self.notifier)
         self.executor.entry_names = [n if self.mode == "live" else f"paper-{n}" for n in entry]

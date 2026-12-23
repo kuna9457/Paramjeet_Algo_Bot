@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from ..brokers.base import Broker, BrokerError
+from ..brokers.feed_priced import FeedPriced
 from ..brokers.paper import PaperBroker
 from ..config import ROOT, Settings, env
 from ..data.candle import (bucket_bounds, closed_only, now_ist, resample, session_close_dt,
@@ -121,7 +122,7 @@ class LiveBot:
             built[n] = b
         self.data = built[ds]
         if self.mode == "live":
-            self.exec_brokers = {n: built[n] for n in names}
+            self.exec_brokers = {n: built[n] if n == ds else FeedPriced(built[n], built[ds]) for n in names}
         else:
             self.exec_brokers = {f"paper-{n}": PaperBroker(self.data, n) for n in names}
         self.executor = ComboExecutor(self.exec_brokers, self.S.brokers, self.storage, self.notify)
