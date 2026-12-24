@@ -1,7 +1,11 @@
 """uvicorn api.main:app --host 127.0.0.1 --port 8000     (from the nexus_smc_bot folder)"""
 from __future__ import annotations
 
+import json
+import os
 import shutil
+import subprocess
+import sys
 import threading
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -635,6 +639,42 @@ def backtest(b: Bt):
 @app.get("/api/backtest", dependencies=USER)
 def backtest_result():
     return BT
+
+
+# ---------------------------------------------------------------- strategy history (performance page)
+PERF: dict = {"proc": None}
+_perf_lock = threading.Lock()
+
+
+def _perf_state() -> str:
+    p = PERF["proc"]
+    if p is None:
+        return "idle"
+    code = p.poll()
+    return "running" if code is None else "idle" if code == 0 else "error"
+
+
+@app.get("/api/performance", dependencies=USER)
+def performance():
+    from bot.services import journal
+    try:
+        doc = json.loads(journal.FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = None
+    return {"state": _perf_state(), "history": doc, "tp1_half": bool(load_settings().hedge.tp1_book_half)}
+
+
+@app.post("/api/performance/rebuild", dependencies=ADMIN)
+def performance_rebuild():
+    n = now_ist()
+    if n.weekday() < 5 and 9 <= n.hour < 16:
+        raise HTTPException(409, "History can be rebuilt after 16:00 or before 09:00, so it cannot slow the bot")
+    with _perf_lock:
+        if _perf_state() == "running":
+            raise HTTPException(409, "History is already being rebuilt")
+        low = (lambda: os.nice(10)) if hasattr(os, "nice") else None
+        PERF["proc"] = subprocess.Popen([sys.executable, "-m", "bot.services.journal"], cwd=str(ROOT), preexec_fn=low)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- built React app (frontend/dist next to this folder)
